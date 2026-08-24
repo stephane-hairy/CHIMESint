@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [master, devel]
+  pull_request:
+    branches: [master, devel]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # No display on a runner. Set here rather than per-test so a new test file
+  # that forgets `matplotlib.use('Agg')` does not hang the job.
+  MPLBACKEND: Agg
+
+jobs:
+  # Rules that must hold once, not once per platform. They are also pytest
+  # cases (test_lint_blocking.py, test_assertion_hygiene.py) so a developer
+  # sees them before pushing; here they are the CI gate the spec asks for.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install --upgrade pip flake8
+
+      # Syntax errors and undefined names only. Style is not blocking and
+      # stays with .pep8speaks.yml -- a lint that fails on formatting is a
+      # lint that gets commented out.
+      - name: Blocking lint (syntax errors, undefined names)
+        run: |
+          flake8 chimes/ --count --select=E9,F63,F7,F82 --show-source --statistics
+          flake8 tests/ --count --select=E9,F63,F7,F82 --show-source --statistics
+
+      # `assert x == x` reads like an assertion and checks nothing. Five of
+      # them lived in test_00_BASIC.py until SPEC-7. The guard file is
+      # excluded because it quotes the pattern it looks for.
+      - name: No tautological assertions
+        run: |
+          ! grep -rnE --include='*.py' --exclude='test_assertion_hygiene.py' \
+            'assert +([A-Za-z_][A-Za-z0-9_]*) *== *\1 *(#.*)?$' tests/
+
+      - name: No commented-out assertions
+        run: |
+          ! grep -rnE --include='*.py' --exclude='test_assertion_hygiene.py' \
+            '^[[:space:]]*#[[:space:]]*assert\b' tests/
+
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ['3.10', '3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # `python -m build` in the packaging tests needs an upstream setuptools:
+      # a distribution-patched one fails with `AttributeError: install_layout`.
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -e ".[dev,notebook]"
+
+      - name: Versions
+        run: python -c "import numpy, scipy, pandas, matplotlib, plotly; print('numpy', numpy.__version__); print('scipy', scipy.__version__); print('pandas', pandas.__version__); print('matplotlib', matplotlib.__version__); print('plotly', plotly.__version__)"
+
+      - name: Test
+        run: pytest tests/ -v --cov=chimes --cov-report=term --cov-report=xml
+
+      # SPEC-7 set a floor for the solver and hub code specifically; the
+      # library-wide number is dominated by plotting and would hide a drop.
+      - name: Coverage floor on the core
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+        run: coverage report --include='chimes/_core_functions/*' --fail-under=75
+
+      - name: Keep the coverage report
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+
+  # The previous NumPy major, in its own job rather than as a matrix
+  # `include`. An include entry whose keys all match an existing combination
+  # is merged into that combination instead of adding one, so pinning through
+  # `include: {os: ubuntu-latest, python-version: '3.11', numpy: 'numpy<2'}`
+  # would have replaced the unpinned 3.11 cell rather than adding to it --
+  # leaving no cell running the version the library actually ships against.
+  test-numpy1:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -e ".[dev,notebook]"
+          python -m pip install "numpy<2"
+      - name: Versions
+        run: python -c "import numpy, scipy, pandas; print('numpy', numpy.__version__); print('scipy', scipy.__version__); print('pandas', pandas.__version__)"
+      - name: Test
+        run: pytest tests/ -q
+
+  # The packaging tests already build a wheel and install it in a venv, but
+  # from inside the checkout. This job proves the published artefact works
+  # with the repository nowhere in sight.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install --upgrade pip build
+      - run: python -m build
+      - name: Install from the wheel outside the repository and run a model
+        run: |
+          pip install dist/*.whl
+          cd "${RUNNER_TEMP}"
+          python -c "import chimes as chm; h = chm.Hub('GK', verb=False); h.run(verb=False); print('ok', h.dfields['time']['value'][-1, 0, 0, 0, 0])"

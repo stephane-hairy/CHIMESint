@@ -11,9 +11,9 @@
 ![image](https://img.shields.io/badge/Pandas-2C2D72?style=for-the-badge&logo=pandas&logoColor=white)
 ![image](https://img.shields.io/badge/Plotly-239120?style=for-the-badge&logo=plotly&logoColor=white)
 
+[![CI](https://github.com/georgetown-ejp/CHIMES/actions/workflows/ci.yml/badge.svg?branch=devel)](https://github.com/georgetown-ejp/CHIMES/actions/workflows/ci.yml)
 [![Maintained](https://img.shields.io/badge/Maintained-Yes-brightgreen.svg)](https://github.com/georgetown-ejp/CHIMES/pulse)
-[![Coverage Status](https://coveralls.io/repos/github/SDXorg/pysd/badge.svg?branch=master)](https://coveralls.io/github/dalus/CHIMES?branch=devel)
-[![Contributions](https://img.shields.io/badge/contributions-welcome-blue.svg)](https://pysd.readthedocs.io/en/latest/development/development_index.html)
+[![Contributions](https://img.shields.io/badge/contributions-welcome-blue.svg)](https://github.com/georgetown-ejp/CHIMES/issues)
 
 # CHIMES
 
