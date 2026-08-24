@@ -63,6 +63,34 @@ def build(only=None):
     return cases, failures
 
 
+def load_previous():
+    """Read the reference already on disk, or an empty one."""
+    if not os.path.exists(GOLDEN_PATH):
+        return {'cases': {}, 'failures': {}}
+    with open(GOLDEN_PATH) as f:
+        payload = json.load(f)
+    payload.setdefault('cases', {})
+    payload.setdefault('failures', {})
+    return payload
+
+
+def merge(previous, cases, failures):
+    """Fold a partial run into the reference already on disk.
+
+    A `--only` run visits a subset of the cases. Writing its result as-is
+    would erase every model it did not visit, and the next full run would come
+    back green by amnesia rather than by agreement. Only the cases actually
+    replayed are replaced, and a case is free to move between `cases` and
+    `failures` in either direction -- that is how a fixed model gets recorded.
+    """
+    touched = set(cases) | set(failures)
+    merged_cases = {k: v for k, v in previous.get('cases', {}).items() if k not in touched}
+    merged_failures = {k: v for k, v in previous.get('failures', {}).items() if k not in touched}
+    merged_cases.update(cases)
+    merged_failures.update(failures)
+    return merged_cases, merged_failures
+
+
 def check_determinism(only=None):
     """Run every case twice and report those whose fingerprints differ."""
     unstable = []
@@ -97,6 +125,14 @@ def main():
 
     print('Generating golden fingerprints...')
     cases, failures = build(args.only)
+
+    if args.only:
+        previous = load_previous()
+        refreshed = len(cases) + len(failures)
+        cases, failures = merge(previous, cases, failures)
+        print(f'\n--only: {refreshed} case(s) refreshed, '
+              f'{len(cases) + len(failures) - refreshed} kept as recorded')
+
     payload = {
         'format': 1,
         'ndigits': fp.NDIGITS,
