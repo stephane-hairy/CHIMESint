@@ -79,7 +79,7 @@ _PRESETS = dict(
         com='EMPTY',
         plots={
             'Var': [dict(
-                key='',
+                key='p',
                 mode=False,  # sensitivity, cycles
                 log=False,
                 idx=0,
@@ -89,9 +89,9 @@ _PRESETS = dict(
                 title=''
             ),],
             'XY': [dict(
-                   x='',
-                   y='',
-                   color='',
+                   x='K',
+                   y='p',
+                   color='time',
                    scaled=False,
                    idx=0,
                    Region=0,
@@ -100,9 +100,9 @@ _PRESETS = dict(
                    title='',
                    ),],
             'XYZ': [dict(
-                x='',
-                y='',
-                z='',
+                x='K',
+                y='p',
+                z='p2',
                 color='time',
                 idx=0,
                 Region=0,
@@ -110,15 +110,8 @@ _PRESETS = dict(
                 tend=False,
                 title=''
             ),],
-            'cycles_characteristics': [dict(
-                xaxis='omega',
-                yaxis='employment',
-                ref='employment',
-                type1='frequency',
-                normalize=False,
-                Region=0,
-                title=''
-            ),],
+            # 'cycles_characteristics' needs a reference field with
+            # detectable cycles; this model does not oscillate.
             'byunits': [dict(
                 filters_key=(),
                 filters_units=(),
@@ -132,7 +125,7 @@ _PRESETS = dict(
                 title=''
             ),],
             'nyaxis': [dict(
-                y=[[], []],
+                y=[['p', 'p2'], ['K']],
                 x='time',
                 idx=0,
                 Region=0,

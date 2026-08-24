@@ -185,7 +185,8 @@ class Test00_Get():
         modelist = chm.get_available_models(Return=dict)
         for model in modelist.keys():
             for preset in [None] + modelist[model].get('Preset', []):
-                hub = chm.Hub(model, verb=False)
+                hub = chm.Hub(model, preset=preset, verb=False)
+                assert hub.dmodel['preset'] == preset
                 hub.run(NstepsInput=10)
                 if preset is not None:
                     hub.plot_preset()
@@ -196,10 +197,18 @@ class Test00_Get():
         modelist = chm.get_available_models(Return=dict)
         for model in modelist.keys():
             for preset in [None] + modelist[model].get('Preset', []):
-                hub = chm.Hub(model, verb=False)
+                hub = chm.Hub(model, preset=preset, verb=False)
+                assert hub.dmodel['preset'] == preset
                 hub.run(NstepsInput=5)
                 if preset is not None:
                     F, desc = hub.plot_preset(returnFig=True)
+                    # A preset that declares plots must draw at least one, and
+                    # a preset that declares none must draw nothing. Without
+                    # this, `plot_preset` silently returning [] would pass.
+                    declared = hub.dmodel['presets'][preset].get('plots', {})
+                    assert bool(F) == bool(declared), (
+                        f'{model}::{preset}: {len(F)} figures for '
+                        f'{sum(len(v) for v in declared.values())} declared plots')
 
     def test05a_create_with_presets(self):
         '''Check that a model can be loaded with a preset'''

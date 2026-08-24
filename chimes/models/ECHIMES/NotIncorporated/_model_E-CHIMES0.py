@@ -164,7 +164,7 @@ _LOGICS = {
         # 'chiv' :    { 'value' : 0   },
         # 'chiV' :    { 'value' : 0   },
         # 'chiY' :    { 'value' : 0   },
-        # 'inflation':{ 'value' : 0   },
+        'inflation': {'value': 0},
         'Phi0': {'value': -0.1010101,
                  'units': 'y^{-1}'},
         'Phi1': {'value': 0.0010101,

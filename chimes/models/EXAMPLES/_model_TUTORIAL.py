@@ -149,9 +149,9 @@ _PRESETS = {
                     'title': ''
                 },
             ],
-            'XY': [{'x': '',
-                    'y': '',
-                    'color': '',
+            'XY': [{'x': 'K',
+                    'y': 'N',
+                    'color': 'time',
                     'scaled': False,
 
                     'idx': 0,
@@ -161,9 +161,9 @@ _PRESETS = {
                     'title': '',
                     },
                    ],
-            'XYZ': [{'x': '',
-                     'y': '',
-                     'z': '',
+            'XYZ': [{'x': 'K',
+                     'y': 'N',
+                     'z': 'p',
                      'color': 'time',
 
                      'idx': 0,
@@ -172,14 +172,8 @@ _PRESETS = {
                      'tend': False,
                      'title': ''},
                     ],
-            'cycles_characteristics': [{'xaxis': 'omega',
-                                        'yaxis': 'employment',
-                                        'ref': 'employment',
-                                        'type1': 'frequency',
-                                        'normalize': False,
-                                        'Region': 0,
-                                        'title': ''},
-                                       ],
+            # 'cycles_characteristics' needs a reference field with
+            # detectable cycles; this model does not oscillate.
             'byunits': [{'filters_key': (),
                          'filters_units': (),
                          'filters_sector': (),
@@ -192,7 +186,7 @@ _PRESETS = {
                          'tend': False,
                          'title': ''}
                         ],
-            'nyaxis': [{'y': [[], []],
+            'nyaxis': [{'y': [['p'], ['K', 'N']],
                         'x': 'time',
                         'idx': 0,
                         'Region': 0,

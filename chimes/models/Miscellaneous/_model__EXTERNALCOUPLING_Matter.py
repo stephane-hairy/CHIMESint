@@ -136,9 +136,14 @@ _SUPPLEMENTS = {}
 _PRESETS = {
     'preset0': {
         'fields': {},
-        'com': '',
+        'com': 'GDP alone: the coupled simulator is a stub, so E is NaN',
+        # `E` is whatever MATTER_API returns, and every branch of that mock
+        # returns None -- so `E` is NaN over the whole run and cannot be put on
+        # an axis ('Axis limits cannot be NaN or Inf'). The preset therefore
+        # plots the locally computed GDP only. Plug a real simulator into
+        # `giveGPD_GET_E` and E becomes plottable.
         'plots': {
-            'Var': [{'key': '',
+            'Var': [{'key': 'GDP',
                      'mode': False,  # sensitivity, cycles
                      'log': False,
                      'idx': 0,
@@ -147,9 +152,9 @@ _PRESETS = {
                      'tend': False,
                      'title': ''},
                     ],
-            'XY': [{'x': '',
-                    'y': '',
-                    'color': '',
+            'XY': [{'x': 'time',
+                    'y': 'GDP',
+                    'color': 'time',
                     'scaled': False,
                     'idx': 0,
                     'Region': 0,
@@ -158,24 +163,6 @@ _PRESETS = {
                     'title': '',
                     },
                    ],
-            'XYZ': [{'x': '',
-                     'y': '',
-                     'z': '',
-                     'color': 'time',
-                     'idx': 0,
-                     'Region': 0,
-                     'tini': False,
-                     'tend': False,
-                     'title': ''},
-                    ],
-            'cycles_characteristics': [{'xaxis': 'omega',
-                                        'yaxis': 'employment',
-                                        'ref': 'employment',
-                                        'type1': 'frequency',
-                                        'normalize': False,
-                                        'Region': 0,
-                                        'title': ''},
-                                       ],
             'byunits': [{'filters_key': (),
                          'filters_units': (),
                          'filters_sector': (),
@@ -187,7 +174,7 @@ _PRESETS = {
                          'tend': False,
                          'title': ''}
                         ],
-            'nyaxis': [{'y': [[], []],
+            'nyaxis': [{'y': [['GDP']],
                         'x': 'time',
                         'idx': 0,
                         'Region': 0,

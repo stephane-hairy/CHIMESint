@@ -194,7 +194,7 @@ _PRESETS = {
                   'byunits': [{'title': 'plot by units'}],
                   'nyaxis': [{'x': 'time',
                               'y': [['employment', 'omega'],
-                                    ['d'], ['pi', 'kappa'], ['inflation']
+                                    ['d'], ['pi', 'kappaC', 'kappaI'], ['inflation']
                                     ],
                               'idx': 0,
                               'title': '',
