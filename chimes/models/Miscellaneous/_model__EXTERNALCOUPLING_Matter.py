@@ -80,7 +80,6 @@ _MATTER = MATTER_API()
 
 
 def giveGPD_GET_E(GDP, time):
-    global _MATTER
     """
     send GDP to matter, retrieve emission
     """

@@ -557,7 +557,7 @@ _LOGICS_ADDSTOCKFLOW = {
 _LOGICS_FAMINE = {
     'differential': {
         'N': {
-            'func': lambda N, betaN, alphaN, alpham, Ce, Pe: N * (betaN - (alpham + np.maximum(0, (1 - Ce / Pe) * (alphaN - alpham) / s * N))),
+            'func': lambda N, betaN, alphaN, alpham, Ce, Pe, s: N * (betaN - (alpham + np.maximum(0, (1 - Ce / Pe) * (alphaN - alpham) / s * N))),
             'units': 'Humans',
             'definition': 'Population',
             'com': 'Population dynamics endogenous coefficient'},

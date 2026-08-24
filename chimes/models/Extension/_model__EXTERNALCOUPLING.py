@@ -84,7 +84,6 @@ _EXTERNAL = EXTERNAL_API()
 
 
 def giveINPUT_getOUTPUT(LocalCalc, time, nx, nr, nt, dt):
-    global _EXTERNAL
     """send GDP to the module, get 'output' field"""
     time = time[0, 0, 0, 0]
 
