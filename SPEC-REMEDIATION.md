@@ -36,7 +36,7 @@ Lot 0 (filet)  →  Lot A (correction)  →  Lot B (distribution)  →  Lot C (t
 | SPEC-0 | Filet de sécurité golden-master | 🔴 P0 | 1 j | tout | ✅ fait |
 | SPEC-1 | Variables d'état incohérentes (solveur) | 🔴 P0 | 0,5 j | — | ✅ fait |
 | SPEC-2 | Tailles de champs écrasées au chargement | 🔴 P0 | 0,5 j | — | ✅ fait |
-| SPEC-3 | `reinterpolate_dfields` corrompt le hub | 🔴 P0 | 0,25 j | — | |
+| SPEC-3 | `reinterpolate_dfields` corrompt le hub | 🔴 P0 | 0,25 j | — | ✅ fait |
 | SPEC-4 | Vérification d'unités réactivée | 🟠 P1 | 0,5 j | — | |
 | SPEC-5 | Paquet installable (`pyproject`, modèles) | 🟠 P1 | 1,5 j | SPEC-8 | |
 | SPEC-6 | NumPy 2 + dépendances | 🟠 P1 | 0,25 j | — | |
@@ -556,13 +556,71 @@ if self._dflags.get('reinterpolated'):
 
 ### Critères d'acceptation
 
-* [ ] Test : `h.run(NtimeOutput=50)` ⇒ `h.get_dfields()['nt']['value'] == 50`,
+* [x] Test : `h.run(NtimeOutput=50)` ⇒ `h.get_dfields()['nt']['value'] == 50`,
       `dt == Tsim/50`, `time` de longueur 50, tous les champs de longueur 50.
-* [ ] Test : `h.run(NtimeOutput=50); h.reset(); h.run()` fonctionne.
-* [ ] Test : `h.run(NtimeOutput=50); h.run()` lève `RuntimeError` avec un message explicite
+* [x] Test : `h.run(NtimeOutput=50); h.reset(); h.run()` fonctionne.
+* [x] Test : `h.run(NtimeOutput=50); h.run()` lève `RuntimeError` avec un message explicite
       (et non `IndexError`).
-* [ ] `run_sensitivity()` par défaut renvoie des hubs cohérents (`nt` == `Noutput`).
-* [ ] `grep` d'écriture via la propriété : 0 occurrence.
+* [x] `run_sensitivity()` par défaut renvoie des hubs cohérents (`nt` == `Noutput`).
+* [x] `grep` d'écriture via la propriété : 0 occurrence.
+
+### Réalisation
+
+Tests : `tests/unit/chimes/core/test_reinterpolation.py` (9 cas).
+Sans le correctif 5 échouent, avec le correctif 9 passent.
+
+Le garde-fou du `grep` est lui-même un test (`test_no_write_through_the_dfields_property`) :
+il balaie `chimes/**/*.py` à la recherche de `self.dfields[...][...] = ...`, de sorte que la
+régression ne peut pas revenir en silence.
+
+Trois écarts avec le texte de la spec, tous dans le sens de la robustesse :
+
+1. `newt` est calculé **avant** la boucle de rééchantillonnage, pas dedans. Il ne dépend pas
+   du champ, et surtout `time` fait partie des différentielles rééchantillonnées : la boucle
+   réassigne `self._dfields['time']['value']`. Le code s'en sortait parce que `t` gardait une
+   référence sur l'ancien tableau, mais c'était un équilibre fragile — un jour où la boucle
+   écrira en place (`[...] = `) au lieu de réassigner, la grille source serait corrompue en
+   cours de route. Idem pour `nt`, capturé avant d'être écrasé.
+2. Le garde-fou de `run()` est placé **avant** la branche « Already run: reset and run ».
+   Sans cela il est inatteignable : une fois `nt` correctement à 50, la condition
+   `dflags['run'][0] >= nt - 1` (49 ≥ 49) est vraie et le hub se réinitialisait tout seul —
+   il aurait relancé silencieusement une simulation sur une grille dix fois plus grossière
+   que celle demandée par l'utilisateur, ce qui est pire que l'`IndexError` d'origine.
+3. Le message d'erreur donne le `nt` courant et les deux sorties possibles (`reset()`, ou
+   copier avant de rééchantillonner).
+
+### Découvertes pendant l'implémentation
+
+**1. `reinterpolate_dfields` est destructif pour la grille de calcul, et ça devient visible
+maintenant que `dt` est réellement écrit.** Avant correction, `h.run(NtimeOutput=50)` puis
+`reset()` puis `run()` repartait sur `nt = 1000`, `dt = 0,1` — la grille d'origine — parce que
+l'écriture de `dt` partait à la poubelle. Après correction, la même séquence tourne sur
+`nt = 50`, `dt = 2,0`.
+
+Le comportement est celui que la spec demande (`dt == Tsim / N`, hub cohérent) et le critère
+d'acceptation « `reset(); run()` fonctionne » est rempli. Mais il faut le dire clairement :
+`NtimeOutput` est une option de **format de sortie**, et elle écrase désormais pour de bon le
+**pas de temps du solveur**. Un utilisateur qui allège ses sorties perd sa résolution de calcul
+sur tous les runs suivants du même hub.
+
+La bonne cible est probablement que `reinterpolate_dfields` renvoie une copie rééchantillonnée
+au lieu de muter le hub, en gardant la mutation derrière un `inplace=True` explicite.
+Ce n'est pas SPEC-3 (ça change une signature publique et le comportement de `run_sensitivity`),
+**c'est à instruire — proposé pour SPEC-11**, qui touche déjà à la sémantique de `run`.
+En attendant, le message du `RuntimeError` oriente vers « garder une copie avant de
+rééchantillonner ».
+
+**2. Le second élément du drapeau `run` n'était pas mis à jour.** L'ancien code faisait
+`self.dflags['run'][0] = N - 1`, une mutation d'élément qui passait par accident (la propriété
+`dflags` renvoie le dict lui-même), mais ne touchait que l'indice. Le temps final restait
+celui du run d'origine. Il se trouve qu'il est numériquement identique ici — `np.linspace`
+conserve les bornes — donc aucun test ne l'aurait attrapé par la valeur. C'est maintenant une
+affectation complète `self._dflags['run'] = [N - 1, float(newt[-1, 0])]`, cohérente par
+construction et non plus par coïncidence.
+
+**3. `dflags` reste une propriété en lecture seule mutée de l'extérieur ailleurs** :
+`_set_methods.py:660` fait `self.dflags['preset'] = input`. Correct par accident, pour la même
+raison. Uniformiser sur `_dflags` relève de **SPEC-9**.
 
 ---
 

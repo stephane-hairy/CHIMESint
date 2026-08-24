@@ -652,6 +652,13 @@ class calculateM:
         # check inputs
         dverb = _hub_check._run_verb_check(verb=verb)
 
+        if self._dflags.get('reinterpolated'):
+            raise RuntimeError(
+                "This hub was reinterpolated (its time grid was resampled to "
+                f"nt={self._dfields['nt']['value']}) and cannot be run again: the "
+                "trajectories it holds are an interpolation, not a solver state. "
+                "Call hub.reset() first, or keep a copy before reinterpolating.")
+
         if self.dflags['run'][0] >= self.dfields['nt']['value']-1:
             print('Already run: reset and run')
             self._dflags['run'] = [0, 0.]
@@ -727,23 +734,29 @@ class calculateM:
         OLD
         """
         P = self._dfields
+        nt = P['nt']['value']
+        # `time` is itself resampled by the loop below, so the source grid has to be
+        # captured before the first rebinding.
         t = P['time']['value']
+        newt = np.linspace(t[0, 0, 0, 0], t[-1, 0, 0, 0], N)
+
         for k in self._dmisc['dfunc_order']['statevar'] \
                 + self._dmisc['dfunc_order']['differential']:
             v = P[k]['value']
             prevshape = np.shape(v)
-            v2 = v.reshape(P['nt']['value'], -1)
+            v2 = v.reshape(nt, -1)
             newval = np.zeros([N, np.shape(v2)[1]])
-            newt = np.linspace(t[0, 0, 0, 0], t[-1, 0, 0, 0], N)
             for i in range(np.shape(newval)[1]):
                 newval[:, i] = np.interp(newt[:, 0], t[:, 0, 0, 0, 0], v2[:, i])
             newshape = [N] + list(prevshape[1:])
             self._dfields[k]['value'] = newval.reshape(newshape)
 
-        self.dflags['run'][0] = N - 1
-        self.dflags['reinterpolated'] = True
-        self.dfields['nt']['value'] = N
-        self.dfields['dt']['value'] = self.dfields['Tsim']['value'] / N
+        # `dfields` is a property that rebuilds a dict on every access, so these have
+        # to go to the backing store -- assigning through the property is a no-op.
+        self._dfields['nt']['value'] = N
+        self._dfields['dt']['value'] = self._dfields['Tsim']['value'] / N
+        self._dflags['run'] = [N - 1, float(newt[-1, 0])]
+        self._dflags['reinterpolated'] = True
 
     def compare_presets(self,
                         variables: Union[list, tuple],
