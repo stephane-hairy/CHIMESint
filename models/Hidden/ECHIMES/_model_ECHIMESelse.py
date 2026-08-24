@@ -104,14 +104,14 @@ _LOGICS = {
             'func': lambda dotV: dotV,
             'com': 'dynamics in dotV',
             'size': ['Nprod'],
-            'units': 'units',
+            'units': 'Units',
             'symbol': '$V$'
         },
         'K': {
             'func': lambda Ir, delta, K: Ir - delta * K,
             'com': 'depreciation proportional to u',
             'definition': 'Productive capital in physical units',
-            'units': 'units',
+            'units': 'Units',
             'size': ['Nprod'],
             'initial': 2.7,
         },

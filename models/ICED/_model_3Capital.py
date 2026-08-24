@@ -119,7 +119,7 @@ _LOGICS = {
                   'definition': '1 energy is fully green, 0 fully brown'},
         'Emission': {'func': lambda pollb, Ab, Kb: Ab*Kb,
                      'definition': 'Carbon emissions',
-                     'units': 'Carbon.y^{-1}'},
+                     'units': 'C.y^{-1}'},
 
         # Market repartition for Green-Brown
         'rocb': {'func': lambda Ab, omega, ay, ab, deltab, pc, p, pollb: Ab - omega * ay / ab - deltab - pc/p*pollb*Ab,

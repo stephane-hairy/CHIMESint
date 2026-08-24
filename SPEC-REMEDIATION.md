@@ -37,7 +37,7 @@ Lot 0 (filet)  →  Lot A (correction)  →  Lot B (distribution)  →  Lot C (t
 | SPEC-1 | Variables d'état incohérentes (solveur) | 🔴 P0 | 0,5 j | — | ✅ fait |
 | SPEC-2 | Tailles de champs écrasées au chargement | 🔴 P0 | 0,5 j | — | ✅ fait |
 | SPEC-3 | `reinterpolate_dfields` corrompt le hub | 🔴 P0 | 0,25 j | — | ✅ fait |
-| SPEC-4 | Vérification d'unités réactivée | 🟠 P1 | 0,5 j | — | |
+| SPEC-4 | Vérification d'unités réactivée | 🟠 P1 | 0,5 j | — | ✅ fait |
 | SPEC-5 | Paquet installable (`pyproject`, modèles) | 🟠 P1 | 1,5 j | SPEC-8 | |
 | SPEC-6 | NumPy 2 + dépendances | 🟠 P1 | 0,25 j | — | |
 | SPEC-7 | Assertions restaurées + non-régression | 🟠 P1 | 1,5 j | — | |
@@ -698,19 +698,94 @@ Field 'Emission' declares units 'Carbon.y^{-1}'.
 
 ### Critères d'acceptation
 
-* [ ] Test : un champ `units='Carbon'` lève, le message contient le nom du champ et la liste autorisée.
-* [ ] Test : un champ `units='$.Humans^{-1}.y^{-1}'` passe.
-* [ ] Test : `units='y^{-1'` (accolade non fermée) lève.
-* [ ] Test : un champ `value='abc'` là où `type` attend un numérique lève.
-* [ ] Test : `config.set('_CHECK_FIELDS', 'warn')` transforme l'exception en `UserWarning`.
-* [ ] Les 26 modèles chargent sans erreur après correction de `Emission`.
-* [ ] `flake8 --select=F841 chimes/libraries/_def_fields.py` est vide.
+* [x] Test : un champ `units='Carbon'` lève, le message contient le nom du champ et la liste autorisée.
+* [x] Test : un champ `units='$.Humans^{-1}.y^{-1}'` passe.
+* [x] Test : `units='y^{-1'` (accolade non fermée) lève.
+* [x] Test : un champ `value='abc'` là où `type` attend un numérique lève.
+* [x] Test : `config.set('_CHECK_FIELDS', 'warn')` transforme l'exception en `UserWarning`.
+* [x] Les 26 modèles chargent sans erreur après correction de `Emission`.
+* [x] `flake8 --select=F841 chimes/libraries/_def_fields.py` est vide.
 
 ### Risques
 
 * Les modèles de `models/Hidden/` (67 fichiers non testés) peuvent contenir d'autres
   unités non conformes. **Mitigation** : lancer l'audit sur `Hidden` avant de fusionner ;
   si trop d'échecs, livrer avec `default='warn'` et basculer sur `'raise'` en PR suivante.
+
+### Réalisation
+
+Tests : `tests/unit/chimes/libraries/test_field_check.py` (22 cas).
+Sans le correctif 22 erreurs, avec le correctif 22 passent.
+`flake8 chimes/libraries/_def_fields.py` est maintenant **entièrement vide** : en plus du
+`F841` visé, le `F401` sur `from .._config import config` disparaît — l'import était inutilisé
+précisément parce que le code qui devait s'en servir était dans la chaîne.
+
+Audit refait avant intervention, il confirme le chiffrage de la spec :
+208 champs de bibliothèque → 0 non conforme (unités **et** types) ;
+26 modèles chargés → 1 seule paire non conforme, `Emission` / `'Carbon.y^{-1}'`.
+
+### Découverte bloquante : la spec, appliquée à la lettre, n'attrapait pas son propre cas
+
+**`Emission` est déjà déclaré dans la bibliothèque**, avec les bonnes unités `'C.y^{-1}'`
+(`fields_library.py`). Ce que `_model_3Capital.py:122` fait, c'est une **surcharge**.
+
+Or `load_complete_DFIELDS` (`_hub_set.py`) ne verse dans le dictionnaire vérifié que les
+champs **absents** de la bibliothèque :
+
+```python
+dkout = {k0: [k1 for k1 in v0 if k1 not in DFIELDS] for k0, v0 in dmodel['logics'].items() ...}
+```
+
+Une surcharge — c'est-à-dire la manière normale dont un modèle déclare ses propres unités —
+n'entre jamais dans `DFIELDS` et n'est donc jamais vue par `_complete_DFIELDS`. Sortir le
+bloc de la chaîne triple-quote, et rien d'autre, aurait produit une vérification qui passe
+sur les 26 modèles **sans détecter `Emission`** : un contrôle vert et aveugle, exactement le
+genre de faux filet que le Lot 0 est censé rendre impossible.
+
+Correctif ajouté dans `_hub_set.load_complete_DFIELDS`, étape (c-bis) : les déclarations qui
+surchargent un champ connu sont validées séparément, en `complete=False`.
+Le test `test_a_model_overriding_a_library_field_is_validated` verrouille ce chemin — il
+échoue si l'on retire cette seule étape, les 21 autres cas restant verts.
+
+### Autres découvertes
+
+**1. `_complete_DFIELDS` faisait grossir `allowed` à chaque appel.** L'en-tête faisait
+`default_fields[k0]['allowed'].append(v0['default'])` sans garde, sur le dictionnaire
+`__DEFAULTFIELDS` **de niveau module**. La fonction tourne une fois à l'import puis une fois
+par chargement de modèle : après 26 hubs, `allowed['units']` contenait 27 fois `'undefined'`.
+Sans conséquence tant que le contrôle était mort ; avec le contrôle actif, la liste affichée
+dans les messages d'erreur devenait illisible. L'ajout est désormais conditionné à l'absence.
+Verrouillé par `test_allowed_lists_do_not_grow_on_repeated_calls`.
+
+**2. Les unités de `models/Hidden/` ont été auditées et corrigées.** L'audit statique sur les
+**93 fichiers modèles** du dépôt (les 67 de `Hidden/` compris) donnait 4 littéraux non
+conformes, tous des fautes de frappe sur une unité de base autorisée :
+
+| littéral | sites | corrigé en |
+|---|---|---|
+| `'units'` | 9 | `'Units'` |
+| `'$.Unit^{-1}'` | 2 | `'$.Units^{-1}'` |
+| `'units.Humans^{-1}'` | 1 | `'Units.Humans^{-1}'` |
+| `'Carbon.y^{-1}'` | 1 | `'C.y^{-1}'` |
+
+Volume assez faible pour ne pas justifier le repli `default='warn'` prévu par la mitigation :
+on livre en `'raise'`. Après correction, l'audit statique rend **0 littéral non conforme sur
+les 93 fichiers**. Laisser les 12 sites de `Hidden/` en l'état aurait revenu à activer le
+contrôle en sachant qu'il pose des mines dans des fichiers que la suite ne charge pas.
+
+**3. Le message d'erreur regroupe tous les champs fautifs d'un même chargement** plutôt que
+d'en signaler un par exécution — `dfail` accumule une liste de problèmes par champ.
+Verrouillé par `test_every_offending_field_is_reported_at_once`.
+
+**4. `config.set_value` écrit `chimes/config.yml` et fait un `print`.** Inutilisable dans un
+test : la bascule `raise`/`warn`/`off` se fait donc via `config._config_data[...]['current']`,
+avec restauration en fixture. Le `print("YAML Config to be saved:", ...)` de
+`_config.py:411` relève de **SPEC-10**.
+
+**5. Limite connue, laissée telle quelle** : la validation d'unités découpe la chaîne entière
+sur `'.'` avant d'analyser les exposants, donc un exposant non entier tel que `'y^{-1.5}'` est
+rejeté comme malformé plutôt que comme non entier. La grammaire ne vise que des exposants
+entiers ; le vrai calcul dimensionnel est **SPEC-12**.
 
 ---
 

@@ -180,11 +180,11 @@ _LOGICS = {
         # Costs
         'ce': {
             'func': lambda Pe, aee, Pg, age, w, Le, rl, De, delta, Ke, Xe: Pe * aee + Pg * age + (w * Le + rl * De + Pg * delta * Ke) / Xe,
-            'units': '$.Unit^{-1}',
+            'units': '$.Units^{-1}',
             'definition': 'Unit cost of production of extraction sector '},
         'cg': {
             'func': lambda Pg, agg, Pe, aeg, w, Lg, rl, Dg, delta, Kg, Xg: Pg * agg + Pe * aeg + (w * Lg + rl * Dg + Pg * delta * Kg) / Xg,
-            'units': '$.Unit^{-1}',
+            'units': '$.Units^{-1}',
             'definition': 'Unit cost of production of goods sector'},
 
         # Price

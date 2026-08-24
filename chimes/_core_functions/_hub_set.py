@@ -147,6 +147,18 @@ def load_complete_DFIELDS(dmodel, verb=False):
             # libraries._DFIELDS[k1]['args'] = {key:[] for key in _LEQTYPES }
             # libraries._DFIELDS[k1]['kargs']= []
 
+    # %% c-bis) validate the declarations that override a field the library already
+    # knows. Step (b) only collects fields absent from the library, so an override --
+    # the most common way a model states its own units -- would never be checked.
+    overrides = {
+        k1: dict(spec)
+        for v0 in dmodel['logics'].values()
+        for k1, spec in v0.items()
+        if k1 in DFIELDS and isinstance(spec, dict)
+    }
+    if overrides:
+        libraries._complete_DFIELDS(dfields=overrides, complete=False, check=True)
+
     # %% d) use dfields autocompletion
     DFIELDS2 = libraries._complete_DFIELDS(
         dfields=DFIELDS,

@@ -20,7 +20,7 @@ _LOGICS = {
         'a': {'func': lambda a, alpha: a * alpha,
               'definition': 'machines per worker',
               'com': 'exogenous',
-              'units': 'units.Humans^{-1}'},
+              'units': 'Units.Humans^{-1}'},
         'N': {'func': lambda N, n: N * n},
         'K': {'func': lambda K, Ir, delta: Ir - delta * K},
         'w': {'func': lambda w, phillips: w * phillips},

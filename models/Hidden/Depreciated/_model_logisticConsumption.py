@@ -66,7 +66,7 @@ _LOGICS = {
             'func': lambda H, deltah, rho, C: C - deltah * H - matmul(rho, H),
             'com': 'explicit stock-flow',
             'definition': 'Possessions',
-            'units': 'units',
+            'units': 'Units',
             'size': ['Nprod'],
             'initial': 1,
         },

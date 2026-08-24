@@ -74,6 +74,11 @@ _DEFAULT_CONFIG = dict(
         definition='Solver used for time resolution',
         default='rk4',
     ),
+    _CHECK_FIELDS=dict(  # PASSED
+        definition="Field validation on model load: 'raise' (default), 'warn', or 'off'. "
+                   "Checks declared types and that units are built from the allowed base units.",
+        default='raise',
+    ),
     _LEXTRAKEYS=dict(  # PASSED
         definition='Added properties that can be found in dfields',
         default=['func', 'kargs', 'args', 'initial', 'source_exp', 'isneeded', 'analysis', 'size'],
