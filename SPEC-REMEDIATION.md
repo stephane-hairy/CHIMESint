@@ -1011,6 +1011,34 @@ tolérant, le répertoire disparaît en silence. **Ajouter le fichier relève de
 Il faut soit la construction isolée par défaut, soit un `setuptools` amont
 (`pip install -U --ignore-installed setuptools`). À câbler dans la CI.
 
+**5. bis — Les `__init__.py` de l'arbre de tests trafiquaient `sys.path`, dont deux à tort.**
+Découvert en voulant lancer un test isolé pour SPEC-6. Quatre `__init__.py` insérisaient
+chacun un chemin relatif calculé à la main, censé désigner la racine du dépôt :
+
+| fichier | chemin réellement inséré | attendu |
+|---|---|---|
+| `tests/unit/__init__.py` | racine | racine ✅ |
+| `tests/unit/chimes/__init__.py` | racine | racine ✅ |
+| `tests/unit/chimes/integration/__init__.py` | **`tests/unit`** | racine ❌ |
+| `tests/unit/chimes/plots/__init__.py` | **parent du dépôt** | racine ❌ |
+
+`tests/unit/chimes/` porte le nom de la bibliothèque. Insérer `tests/unit` en tête de
+`sys.path` fait donc résoudre `import chimes` vers le **paquet de tests**, qui n'a pas de
+`_config` :
+
+```
+$ pytest tests/unit/chimes/integration/test_00_BASIC.py
+E   ModuleNotFoundError: No module named 'chimes._config'
+```
+
+Le lancement complet fonctionnait uniquement parce qu'un module collecté plus tôt avait déjà
+importé la vraie bibliothèque, remplissant `sys.modules['chimes']` avant que le shadowing
+n'ait lieu. Autrement dit : la suite entière ne passait que par ordre de collecte, et aucun
+test ne pouvait être exécuté seul — précisément ce dont on a besoin pour diagnostiquer un
+échec. Les quatre insertions sont supprimées ; le `conftest.py` racine est le point unique.
+Verrouillé par `tests/unit/chimes/test_test_layout.py`, dont un cas relance pytest en
+sous-processus sur un module isolé.
+
 **5. `chimes/__init__.py` pointait vers un fichier inexistant.** Au-delà des séparateurs
 Windows codés en dur, `doc/TUTORIALS/TUTORIAL.ipynb` n'existe pas dans le dépôt ; le vrai
 fichier est `docs/models/TUTORIAL_doc.md`. Le message se rabat maintenant sur l'URL du dépôt
