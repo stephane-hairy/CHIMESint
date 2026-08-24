@@ -41,7 +41,7 @@ Lot 0 (filet)  →  Lot A (correction)  →  Lot B (distribution)  →  Lot C (t
 | SPEC-5 | Paquet installable (`pyproject`, modèles) | 🟠 P1 | 1,5 j | SPEC-8 | ✅ fait |
 | SPEC-6 | NumPy 2 + dépendances | 🟠 P1 | 0,25 j | — | ✅ fait |
 | SPEC-7 | Assertions restaurées + non-régression | 🟠 P1 | 1,5 j | — | ✅ fait |
-| SPEC-8 | CI réelle | 🟠 P1 | 0,5 j | SPEC-5 | |
+| SPEC-8 | CI réelle | 🟠 P1 | 0,5 j | SPEC-5 | ✅ fait |
 | SPEC-9 | Code mort et noms indéfinis | 🟡 P2 | 1 j | — | |
 | SPEC-10 | Logging au lieu de `print` | 🟡 P2 | 0,5 j | — | |
 | SPEC-11 | Couplage externe conscient des étages RK | 🟡 P2 | 1,5 j | SPEC-1 | |
@@ -1487,17 +1487,148 @@ la dernière fois. Le lint de style reste non bloquant via `.pep8speaks.yml`.
 
 ### Critères d'acceptation
 
-* [ ] La CI est verte sur les 9 combinaisons de la matrice.
-* [ ] Introduire un `F821` fait échouer la CI (démontré dans la PR).
-* [ ] Ajouter une assertion tautologique fait échouer la CI.
-* [ ] Le badge de couverture du README pointe vers **ce** dépôt, ou est supprimé.
-* [ ] Le job `build` installe la roue hors du dépôt et exécute un modèle.
+* [~] La CI est verte sur les 9 combinaisons — **non vérifiable depuis la branche de
+      travail** : le workflow ne se déclenche que sur `master`/`devel` et sur les PR qui
+      les visent. Tout ce qui est vérifiable localement l'a été (voir § Réalisation) ;
+      macOS et Windows restent à confirmer au premier run.
+* [x] Introduire un `F821` fait échouer le lint (démontré, sortie en § Réalisation).
+* [x] Ajouter une assertion tautologique fait échouer la règle `grep` (démontré).
+* [x] Le badge de couverture est supprimé ; un badge CI de **ce** workflow le remplace.
+* [x] Le job `build` installe la roue hors du dépôt et exécute un modèle — rejoué
+      localement de bout en bout.
+
+### Réalisation
+
+`.github/workflows/basic_workflow.yml` est remplacé par `.github/workflows/ci.yml`, quatre
+jobs : `lint`, `test` (9 cellules), `test-numpy1`, `build`.
+
+**Vérifié localement sur ce conteneur** :
+
+| vérification | résultat |
+|---|---|
+| `flake8 chimes/` et `flake8 tests/` (`E9,F63,F7,F82`) | 0 |
+| les deux règles `grep` sur `tests/` | 0 correspondance |
+| `F821` injecté dans `_solvers.py` | lint sort en 1, `test_lint_blocking` rouge |
+| `assert x == x` injecté dans un test | `grep` trouve, `test_assertion_hygiene` rouge |
+| suite complète sous `numpy<2` (1.26.4, pandas 3.0.5, scipy 1.17.1) | 489 passés / 16 ignorés |
+| étapes du job `build` : `python -m build`, venv neuf, `pip install dist/*.whl`, GK depuis `/tmp` | ok |
+
+**Non vérifiable d'ici** : les cellules macOS et Windows, et le vert des 9 combinaisons —
+le workflow ne se déclenche pas sur une branche de travail.
+
+**Trois écarts avec le YAML de la spec**, chacun parce qu'il ne fait pas ce qu'il annonce.
+
+**1. L'épinglage NumPy en `include` supprimait une cellule au lieu d'en ajouter une.**
+La spec écrit :
+
+```yaml
+include:
+  - os: ubuntu-latest
+    python-version: '3.11'
+    numpy: 'numpy<2'
+```
+
+GitHub Actions fusionne une entrée `include` dans une combinaison existante dès lors
+qu'elle n'en écrase aucune valeur d'origine. `os` et `python-version` correspondent
+exactement, `numpy` est une clé nouvelle : l'entrée est **ajoutée à la cellule
+ubuntu/3.11**, qui se retrouve épinglée à NumPy 1. Il ne reste alors aucune cellule
+testant la bibliothèque sur le NumPy qu'elle installe par défaut, et la matrice compte 9
+cellules, pas 10. L'épinglage est devenu un job séparé, `test-numpy1`.
+
+**2. La règle `grep` de la spec est rouge sur un arbre propre.** Le motif
+
+```
+! grep -rnE 'assert +([A-Za-z_][A-Za-z0-9_]*) *== *\1 *(#.*)?$' tests/
+```
+
+trouve trois correspondances : deux dans `test_assertion_hygiene.py`, qui cite le motif
+qu'il traque (docstring et cas paramétrés), et une dans le `.pyc` correspondant, `grep`
+descendant dans `__pycache__`. Les deux règles portent maintenant `--include='*.py'` et
+`--exclude='test_assertion_hygiene.py'`. Le test Python, lui, s'excluait déjà par chemin —
+c'est une chose qu'un `grep` ne sait pas faire.
+
+**3. `codecov/codecov-action` remplacé par un plancher de couverture.** L'action a besoin
+d'un jeton côté dépôt, invérifiable d'ici, et une étape d'upload qui n'a pas le droit
+d'échouer est exactement la forme « verte et aveugle » que SPEC-8 existe pour supprimer.
+À la place : `coverage report --include='chimes/_core_functions/*' --fail-under=75`, qui
+échoue vraiment quand le cœur perd de la couverture — le critère de SPEC-7 devient une
+règle permanente — plus `coverage.xml` conservé en artefact. Le badge de couverture du
+README est supprimé plutôt que redirigé : rien ne publie de couverture pour ce dépôt.
+
+**Deux tranches de SPEC-9 tirées en avant**, sans lesquelles SPEC-8 ne pouvait pas être
+vert. La spec le prévoyait pour le lint (« il doit passer immédiatement après SPEC-9 ») ;
+la seconde n'était pas prévue.
+
+* **Noms indéfinis (10 occurrences).** `chimes/plots/phasespace.py::PhaseSpace` référençait
+  `key`, `keys`, `dXdt`, `dYdt`, `g` et `lw`, aucun défini : la fonction levait `NameError`
+  dès sa première instruction utile, et était pourtant publiée comme `chm.Plots.PhaseSpace`
+  (`PlotsClass` expose toute fonction trouvée dans le répertoire). Supprimée.
+  `_model_Harmoney.py` divisait par `s` sans le prendre en argument alors que `s` est un
+  champ déclaré du même modèle — le modèle était inchargeable. Deux `global` en lecture
+  seule retirés ; leur suppression rend au passage leur statut de docstring aux chaînes
+  qui les suivaient.
+* **`import chimes` échouait sur une installation cœur.** `_chm_get.py` importait
+  `ipywidgets` au niveau module. C'est le test de fumée du job `build` qui l'a révélé.
+  Import rendu paresseux dans `get_model_documentation`, seule fonction concernée.
+
+### Découvertes pendant l'implémentation
+
+**1. Le test de roue existant ne pouvait pas voir le défaut `ipywidgets`.**
+`test_wheel_installs_and_runs_from_another_directory` crée son venv avec
+`system_site_packages=True` : l'`ipywidgets` de l'environnement parent restait visible
+depuis la roue installée. Le critère « la roue s'installe et tourne ailleurs » était donc
+satisfait par un environnement qui n'était pas celui d'un utilisateur. Les deux nouveaux
+cas bloquent le module dans un sous-processus au lieu de compter sur son absence.
+
+**2. `pyvis` tire `IPython` dans les dépendances cœur.** Seul `ipywidgets` manquait
+réellement à l'installation cœur ; `IPython` arrive par `pyvis`. Les deux imports ont été
+rendus paresseux quand même : le cœur ne devrait pas dépendre de ce que `pyvis` embarque.
+**À instruire en SPEC-9** avec le reste des dépendances.
+
+**3. `pytest` sur Windows n'aura pas de `grep`.** Les runners Windows utilisent `pwsh` par
+défaut. C'est la raison pour laquelle les deux règles `grep` vivent dans un job `lint`
+ubuntu séparé et non dans la matrice — et pourquoi elles existent **aussi** comme tests
+pytest (`test_lint_blocking.py`, `test_assertion_hygiene.py`), qui tournent, eux, sur les
+neuf cellules.
+
+**4. Le job `build` de la spec ne précise pas de répertoire de travail.** `cd /tmp` n'est
+pas portable ; le job utilise `$RUNNER_TEMP`. Sans changement de répertoire, `import chimes`
+résoudrait vers le dépôt et le test ne prouverait rien — c'est le même piège que celui
+documenté en SPEC-5 § Découvertes 1.
+
+**5. Le nom du fichier de workflow change.** `basic_workflow.yml` → `ci.yml`, et les noms
+de jobs changent aussi (`build` → `lint`/`test`/`test-numpy1`/`build`). **Si des checks
+requis sont configurés sur la branche protégée, ils devront être remis à jour** — sinon la
+protection attendra un check qui n'existe plus.
 
 ---
 
 # LOT D — Hygiène
 
 ## SPEC-9 · Code mort, noms indéfinis, chemins jamais atteints
+
+> **Ajouté au périmètre par les lots précédents** (chaque point est documenté dans la
+> section qui l'a trouvé) :
+> * clé `b` dupliquée dans `fields_library.py`, fusion « dernier gagne » (SPEC-2 § D 2) ;
+> * `dflags` muté depuis l'extérieur via la propriété, `_set_methods.py:660` (SPEC-3 § D 3) ;
+> * garde-fou sur les champs qu'un modèle utilise sans les déclarer (SPEC-2 § D 1) ;
+> * `config.yml` écrit dans le répertoire du paquet (SPEC-5 § Découverte bloquante) ;
+> * `chimes/plots/tools/` sans `__init__.py` (SPEC-5 § D 3) ;
+> * désaccord de longueur entre `period_indexes` et `cycles_bykey[type1]` dans
+>   `calculate_Cycles` — `cycles_characteristics` lève `IndexError` sur un modèle non
+>   oscillant (SPEC-7 § D 6) ;
+> * aucun contrôle « un champ est intégralement non fini à la fin d'un run »
+>   (SPEC-7 § D 7) ;
+> * 15 tests-souches ignorés dans `plots/test_filter.py` et `plots/test_plot.py`
+>   (SPEC-7 § D 11) ;
+> * extra `data = ["redivis", "python-dotenv"]` sans aucun importateur (SPEC-7 § D 12) ;
+> * couverture faible de `_utils.py` (47 %), `_hub_check.py` (66 %), `_get_methods.py`
+>   (71 %) (SPEC-7 § Réalisation) ;
+> * `IPython` n'arrive dans le cœur que par `pyvis` (SPEC-8 § D 2).
+>
+> **Déjà traité par anticipation** (SPEC-8 ne pouvait pas être vert sinon) : les 10 noms
+> indéfinis de `flake8 --select=E9,F63,F7,F82`, et l'import de `ipywidgets` au niveau
+> module dans `_chm_get.py`.
 
 **Priorité** 🟡 P2 · **Effort** 1 j
 
