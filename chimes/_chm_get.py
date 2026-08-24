@@ -3,9 +3,6 @@ Regroup all get functions in one file.
 Those are the functions that are used to get information about the library in general. They do not modify it
 '''
 
-from IPython.display import Markdown  # display, HTML,
-from IPython.display import display
-import ipywidgets as widgets
 import inspect
 import pandas as pd
 import cloudpickle
@@ -453,6 +450,18 @@ def get_model_documentation(model: str) -> None:
 Available models are {modellist}."""
         print(msg)
         raise Exception(msg)
+
+    # IPython and ipywidgets belong to the `notebook` extra, and this is the
+    # only function in the library that needs them. Imported at module level
+    # they made `import chimes` fail outright on a core install -- which is
+    # what the wheel smoke test of SPEC-8 does.
+    try:
+        from IPython.display import Markdown, display
+        import ipywidgets as widgets
+    except ImportError as err:                                    # pragma: no cover
+        raise ImportError(
+            'get_model_documentation renders into a notebook and needs the '
+            'notebook extra: pip install "chimes[notebook]"') from err
 
     hub0 = Hub(model, verb=False)
     f = widgets.Output()

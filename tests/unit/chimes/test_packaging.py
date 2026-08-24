@@ -70,6 +70,60 @@ def test_heavy_dependencies_are_not_core(heavy):
     assert heavy.lower() not in core
 
 
+def test_the_library_imports_without_the_notebook_extra():
+    """A core install must not need `ipywidgets`.
+
+    SPEC-8. `_chm_get.py` imported `ipywidgets` and `IPython.display` at
+    module level, so `import chimes` failed outright on `pip install chimes`
+    -- the wheel smoke test of the CI build job. Only
+    `get_model_documentation` needs them, and it renders into a notebook.
+
+    The existing wheel test could not catch this: it creates its venv with
+    `system_site_packages=True`, so the parent environment's `ipywidgets`
+    was visible. Here the module is blocked outright in a subprocess.
+    """
+    script = (
+        'import sys\n'
+        'class Blocker:\n'
+        '    def find_spec(self, fullname, path=None, target=None):\n'
+        '        if fullname.split(".")[0] == "ipywidgets":\n'
+        '            raise ImportError("no notebook extra: " + fullname)\n'
+        '        return None\n'
+        'sys.meta_path.insert(0, Blocker())\n'
+        'import matplotlib; matplotlib.use("Agg")\n'
+        'import chimes as chm\n'
+        'h = chm.Hub("GK", verb=False); h.run(verb=False)\n'
+        'print("CORE OK", h.dfields["time"]["value"][-1, 0, 0, 0, 0])\n'
+    )
+    out = subprocess.run([sys.executable, '-c', script], cwd=ROOT,
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr[-3000:]
+    assert 'CORE OK' in out.stdout
+
+
+def test_model_documentation_asks_for_the_notebook_extra():
+    """Blocked, it must say which extra to install, not fail on a bare name."""
+    script = (
+        'import sys\n'
+        'class Blocker:\n'
+        '    def find_spec(self, fullname, path=None, target=None):\n'
+        '        if fullname.split(".")[0] == "ipywidgets":\n'
+        '            raise ImportError("no notebook extra: " + fullname)\n'
+        '        return None\n'
+        'sys.meta_path.insert(0, Blocker())\n'
+        'import matplotlib; matplotlib.use("Agg")\n'
+        'import chimes as chm\n'
+        'try:\n'
+        '    chm.get_model_documentation("GK")\n'
+        'except ImportError as err:\n'
+        '    print("MESSAGE", err)\n'
+    )
+    out = subprocess.run([sys.executable, '-c', script], cwd=ROOT,
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr[-3000:]
+    assert 'chimes[notebook]' in out.stdout, out.stdout
+
+
 def test_dill_is_not_imported_anywhere():
     """SPEC-5: cloudpickle replaced it; the dependency is dead."""
     out = subprocess.run(
