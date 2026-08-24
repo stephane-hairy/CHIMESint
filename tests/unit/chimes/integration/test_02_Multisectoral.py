@@ -1,111 +1,176 @@
+"""Multisectoral behaviour of E-CHIMES.
+
+SPEC-7. This file used to run 111 lines of multisectoral setup and assert
+nothing at all: it built a random economy, ran it, drew three figures and
+returned. Anything short of an exception passed, including a run that comes
+back full of NaN. It also drew that economy from an unseeded `np.random`, so
+what it exercised changed at every invocation.
+
+The properties below are the ones a multisectoral core has to satisfy and a
+monosectoral one cannot express:
+
+* replicating one sector N times, with no coupling, must reproduce it N times
+  exactly -- inter-sector dispersion of 0, not "small";
+* the intensive variables of that replicated economy must not depend on N;
+* the transaction matrices must close antisymmetrically, since every payment
+  is someone else's receipt.
+"""
 # Built-in
-import os
-import sys
-import itertools as itt     # for iterating on parameters combinations
+import warnings
+
+import matplotlib
 import numpy as np
-import matplotlib.pyplot as plt
-import chimes as chm
+import pytest
 
-#######################################################
-#     Setup and Teardown
-#######################################################
+matplotlib.use('Agg')
 
+import chimes as chm  # noqa: E402
+from chimes.libraries import Operators as O  # noqa: E402, E741
 
-def setup_module():
-    pass
-
-
-def teardown_module():
-    pass
-
-#######################################################
-#     Creating Ves objects and testing methods
-#######################################################
+SEED = 20240712
+TSIM = 20
 
 
-class Test01_Sensitivity():
+def _sector_spread(values):
+    """Largest deviation of any sector from the first one, over the whole run."""
+    return float(np.nanmax(np.abs(values - values[..., :1, :])))
 
-    @classmethod
-    def setup_class(cls):
-        pass
 
-    @classmethod
-    def setup_method(self):
-        pass
+def _replicated(nsect, tsim=TSIM):
+    """N identical, uncoupled Goodwin sectors, built by the model's own helper."""
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        hub = chm.Hub('E-CHIMES', verb=False)
+        hub.set_fields(**hub.supplements['generateNgoodwin'](nsect), verb=False)
+        hub.set_fields('Tsim', tsim, verb=False)
+        hub.run(verb=False)
+    return hub
 
-    def teardown_method(self):
-        pass
 
-    @classmethod
-    def teardown_class(cls):
-        pass
+class Test02_Multisectoral:
 
-    def testC_01a_Megatestatonce(self):
-        '''Sensitivity is working as intended in minimal version'''
+    @pytest.mark.parametrize('nsect', [2, 5])
+    @pytest.mark.parametrize('key', ['employment', 'omega', 'pi', 'Y', 'K', 'p'])
+    def test_identical_sectors_stay_identical(self, nsect, key):
+        """No coupling, identical initial conditions: the sectors must not
+        drift apart at all. Any non-zero spread is a leak between sectors,
+        not a rounding artefact -- they run the same arithmetic on the same
+        numbers. Measured: 0.000e+00."""
+        R = _replicated(nsect).get_dfields()
+        values = np.asarray(R[key]['value'])
+        assert values.shape[-2] == nsect
+        assert np.all(np.isfinite(values))
+        assert _sector_spread(values) == 0.0
 
-        hub = chm.Hub('E-CHIMES')
-        ########################################################
-        Nsect = 3    # Number of sectors
+    @pytest.mark.parametrize('key', ['omega', 'pi', 'g', 'ROC', 'mu', 'employmentAGG'])
+    def test_intensive_variables_do_not_depend_on_the_number_of_sectors(self, key):
+        """Cutting the same economy into 1, 2 or 5 identical pieces changes
+        nothing intensive: shares, growth rates and margins are the same
+        trajectory. Measured deviation: 0 at N=2, below 1.1e-14 at N=5."""
+        runs = {n: _replicated(n).get_dfields() for n in (1, 2, 5)}
+        base = np.asarray(runs[1][key]['value'])[:, 0, 0, 0, 0]
+        for nsect in (2, 5):
+            values = np.asarray(runs[nsect][key]['value'])
+            steps = min(len(base), values.shape[0])
+            deviation = np.nanmax(np.abs(values[:steps, 0, 0, :, 0] - base[:steps, None]))
+            assert deviation < 1e-12, f'{key} moved by {deviation:.3e} at N={nsect}'
 
-        gamma0 = 0.1   # Mean intermediate consumption
-        sigmagamma = .2    # standard deviation on intermediate consumption
+    @pytest.mark.parametrize('matrix', ['MtransactY', 'MtransactI'])
+    def test_transaction_matrices_close_antisymmetrically(self, matrix):
+        """Summed over the economy, payments and receipts cancel."""
+        R = _replicated(5).get_dfields()
+        m = np.asarray(R[matrix]['value'])
+        residual = float(np.nanmax(np.abs(O.ssum(O.ssum2(m - O.transpose(m))))))
+        scale = float(np.nanmax(np.abs(m)))
+        assert scale > 1e-6, 'no transactions to close'
+        assert residual / scale < 1e-12
 
-        xi0 = 1.5     # Mean capital size
-        sigmaxi = .2    # standard deviation on capital size
+    def test_a_random_coupled_economy_runs_and_stays_consistent(self):
+        """The wide setup this file already had, made reproducible and checked.
 
-        apondscale = .05
-        wpondscale = .05
+        A random economy exercises paths the hand-built presets do not: dense
+        `Gamma` and `Xi`, sector-specific productivity and wages, prices solved
+        for a common return on capital. Seeded, so a failure can be replayed.
+        """
+        rng = np.random.default_rng(SEED)
+        nsect = 3
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            hub = chm.Hub('E-CHIMES', verb=False)
+            fields = hub.supplements['generateNgoodwin'](nsect)
 
-        ########################################################
+            fields['apond'] = rng.normal(1, scale=.05, size=nsect)
+            fields['z'] = rng.normal(1, scale=.05, size=nsect)
+            fields['a'] = fields['a0'] * fields['apond']
+            fields['w'] = fields['w0'] * fields['z']
 
-        ### GENERATION #########################################
-        dfields0 = hub.supplements['generateNgoodwin'](Nsect)  # Basic N Goodwin dictionnary
+            fields['Gamma'] = rng.lognormal(size=(nsect, nsect))
+            fields['Gamma'] *= 0.1 / np.sum(fields['Gamma'], axis=1)[:, np.newaxis]
+            fields['Gamma'] *= (1 + rng.normal(scale=.2, size=nsect))[:, np.newaxis]
 
-        # vector equivalent for wage and productivity
-        dfields0['apond'] = np.random.normal(1, scale=apondscale, size=Nsect)
-        dfields0['z'] = np.random.normal(1, scale=wpondscale, size=Nsect)
+            fields['Xi'] = rng.lognormal(size=(nsect, nsect))
+            fields['Xi'] *= 1.5 / np.sum(fields['Xi'], axis=1)[:, np.newaxis]
+            fields['Xi'] *= (1 + rng.normal(scale=.2, size=nsect))[:, np.newaxis]
 
-        dfields0['a'] = dfields0['a0']*dfields0['apond']
-        dfields0['w'] = dfields0['w0']*dfields0['z']
+            fields['Cpond'] = rng.lognormal(size=nsect)
+            fields['Cpond'] /= np.sum(fields['Cpond'])
 
-        ### MATRICES AND CONSUMPTION VECTOR (HERE RANDOM) ######
-        dfields0['Gamma'] = np.random.lognormal(size=(Nsect, Nsect))
-        dfields0['Gamma'] *= gamma0/np.sum(dfields0['Gamma'], axis=1)[:, np.newaxis]
-        dfields0['Gamma'] *= (1+np.random.normal(scale=sigmagamma, size=Nsect))[:, np.newaxis]
+            fields['p'] = hub.supplements['pForROC'](fields)
+            capital = hub.supplements['Kfor0dotV'](fields)
+            capital *= fields['employment'] * fields['N'] / np.sum(capital / fields['a'])
+            fields['K'] = capital
 
-        dfields0['Xi'] = np.random.lognormal(size=(Nsect, Nsect))
-        dfields0['Xi'] *= xi0/np.sum(dfields0['Xi'], axis=1)[:, np.newaxis]
-        dfields0['Xi'] *= (1+np.random.normal(scale=sigmaxi, size=Nsect))[:, np.newaxis]
+            hub.set_fields(**fields, verb=False)
+            hub.set_fields('Tsim', 3, verb=False)
+            hub.run(verb=False)
+            R = hub.get_dfields()
 
-        dfields0['Cpond'] = np.random.lognormal(size=Nsect)
-        dfields0['Cpond'] /= np.sum(dfields0['Cpond'])
+        # the economy actually ran, on three coupled sectors
+        assert R['Nprod']['value'] == nsect
+        for key in ('Y', 'K', 'p', 'L', 'omega'):
+            values = np.asarray(R[key]['value'])
+            assert np.all(np.isfinite(values)), f'{key} went non-finite'
+            assert np.nanmax(np.abs(values)) > 1e-9, f'{key} is flat'
 
-        dfields0['p'] = hub.supplements['pForROC'](dfields0)
+        # coupled, not three independent economies
+        assert _sector_spread(np.asarray(R['Y']['value'])) > 0
 
-        K = hub.supplements['Kfor0dotV'](dfields0)
-        K *= dfields0['employment']*dfields0['N']/np.sum(K/dfields0['a'])  # homotetic scaling for employment and N
-        dfields0['K'] = K
+        # and still stock-flow consistent under a random coupling
+        m = np.asarray(R['MtransactY']['value'])
+        residual = float(np.nanmax(np.abs(O.ssum(O.ssum2(m - O.transpose(m))))))
+        assert residual / float(np.nanmax(np.abs(m))) < 1e-12
 
-        hub.set_fields(**dfields0, verb=True)
-        hub.set_fields('Tsim', 3, verb=False)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            for supplement in ('PiRepartition', 'MonetaryFluxes', 'PhysicalFluxes'):
+                figures = hub.supplements[supplement](hub, returnFig=True)
+                # one figure per sector, and none of them empty
+                assert figures is not None, f'{supplement} drew nothing'
+                assert len(figures) == nsect, f'{supplement} drew {len(figures)} of {nsect}'
+                assert all(f is not None for f in figures), supplement
+        matplotlib.pyplot.close('all')
 
-        hub.run()
-        hub.get_summary()
+    def test_set_fields_writes_a_full_coupling_matrix(self):
+        """`set_fields('Gamma', [[...]])` fills every parallel run and region."""
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            hub = chm.Hub('E-CHIMES', preset='2Goodwin', verb=False)
+            hub.set_fields('Gamma', [[0, 1], [1, 0]])
+            gamma = np.asarray(hub.get_dfields()['Gamma']['value'])
+        assert gamma.shape == (1, 1, 2, 2)
+        assert np.array_equal(np.squeeze(gamma), np.array([[0, 1], [1, 0]]))
 
-        # F = chm.Plots.SankeyCHIMES(hub, t=50, returnFig=True)
-        # chm.Plots.nyaxis(hub, [[['employment', sect] for sect in dfields0['Nprod']],
-        #                            [['omega', sect] for sect in dfields0['Nprod']]])
-        F = hub.supplements['PiRepartition'](hub, returnFig=True)
-        F = hub.supplements['MonetaryFluxes'](hub, returnFig=True)
-        F = hub.supplements['PhysicalFluxes'](hub, returnFig=True)
-
-    def testC_02_Multisectoral_set_params(self):
-        # Multisectoral
-
-        hub = chm.Hub('E-CHIMES', preset='2Goodwin', verb=False)
-        hub.set_fields('Gamma', [[0, 1], [1, 0]])  # will put [[0,1],[1,0]] for all parrallel all regions
-        hub = chm.Hub('E-CHIMES', preset='2Goodwin', verb=False)
-        hub.set_fields(Nprod=['Consumption', 'Capital'])
-        hub.set_fields(**{'Gamma': {'first': ['Consumption', 'Capital'],
-                                    'nr': 0,
-                                    'value': [0.5, 0.22]}})
+    def test_set_fields_writes_matrix_rows_by_sector_name(self):
+        """The dict form addresses rows by name: each named sector gets its
+        value across the whole row."""
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            hub = chm.Hub('E-CHIMES', preset='2Goodwin', verb=False)
+            hub.set_fields(Nprod=['Consumption', 'Capital'])
+            hub.set_fields(**{'Gamma': {'first': ['Consumption', 'Capital'],
+                                        'nr': 0,
+                                        'value': [0.5, 0.22]}})
+            R = hub.get_dfields()
+        assert R['Nprod']['list'] == ['Consumption', 'Capital']
+        assert np.array_equal(np.squeeze(R['Gamma']['value']),
+                              np.array([[0.5, 0.5], [0.22, 0.22]]))

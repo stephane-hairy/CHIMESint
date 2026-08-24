@@ -14,7 +14,7 @@ last two axes, so they read like the docstrings of the operators themselves.
 import numpy as np
 import pytest
 
-from chimes.libraries import Operators as O
+from chimes.libraries import Operators as O  # noqa: E741 -- the library's own name for it
 
 NX, NR, N = 3, 2, 4
 

@@ -344,45 +344,51 @@ def Leontievinverse(params, Eigenvalues=False):
 
 # ##################### LOCAL SPECIAL PLOTS ################
 def PiRepartition(hub, tini=False, tend=False, returnFig=True):
-    '''Plot the relative profit repartition for each sector'''
-    for sector in hub.dfields['Nprod']['list']:
-        hub._DPLOT.repartition(hub,
-                               ['pi', 'omega', 'Mxi', 'Mgamma', 'rd', 'reloverinvest', 'reldotv'],
-                               sign=[1, 1, 1, 1, 1, 1, -1],
-                               sector=sector,
-                               title=f'Expected relative budget $\pi$ for sector {sector}',
-                               tini=tini,
-                               tend=tend,
-                               returnFig=returnFig)
+    '''Plot the relative profit repartition for each sector.
+
+    Returns one figure per sector when `returnFig` is set.'''
+    return [hub._DPLOT.repartition(hub,
+                                   ['pi', 'omega', 'Mxi', 'Mgamma', 'rd', 'reloverinvest', 'reldotv'],
+                                   sign=[1, 1, 1, 1, 1, 1, -1],
+                                   sector=sector,
+                                   title=f'Expected relative budget $\pi$ for sector {sector}',
+                                   tini=tini,
+                                   tend=tend,
+                                   returnFig=returnFig)
+            for sector in hub.dfields['Nprod']['list']]
 
 
 def PhysicalFluxes(hub, tini=False, tend=False, returnFig=True):
-    '''Plot the physical fluxes for each sector'''
-    for sector in hub.dfields['Nprod']['list']:
-        hub._DPLOT.repartition(hub,
-                               ['dotV', 'Minter', 'Minvest', 'C'],
-                               ref='Y',
-                               stock='V',
-                               sector=sector,
-                               title=f'Physical Fluxes for sector {sector}',
-                               tini=tini,
-                               tend=tend,
-                               returnFig=returnFig)
+    '''Plot the physical fluxes for each sector.
+
+    Returns one figure per sector when `returnFig` is set.'''
+    return [hub._DPLOT.repartition(hub,
+                                   ['dotV', 'Minter', 'Minvest', 'C'],
+                                   ref='Y',
+                                   stock='V',
+                                   sector=sector,
+                                   title=f'Physical Fluxes for sector {sector}',
+                                   tini=tini,
+                                   tend=tend,
+                                   returnFig=returnFig)
+            for sector in hub.dfields['Nprod']['list']]
 
 
 def MonetaryFluxes(hub, tini=False, tend=False, returnFig=True):
-    '''Plot monetary fluxes for each sectore'''
-    for sector in hub.dfields['Nprod']['list']:
-        hub._DPLOT.repartition(hub,
-                               ['MtransactY', 'MtransactI', 'wL', 'pC', 'rD'],
-                               sign=[1, 1, 1, -1, 1],
-                               ref='dotD',
-                               sector=sector,
-                               title=f'Monetary Fluxes for sector {sector}',
-                               removetranspose=True,
-                               tini=tini,
-                               tend=tend,
-                               returnFig=returnFig)
+    '''Plot monetary fluxes for each sector.
+
+    Returns one figure per sector when `returnFig` is set.'''
+    return [hub._DPLOT.repartition(hub,
+                                   ['MtransactY', 'MtransactI', 'wL', 'pC', 'rD'],
+                                   sign=[1, 1, 1, -1, 1],
+                                   ref='dotD',
+                                   sector=sector,
+                                   title=f'Monetary Fluxes for sector {sector}',
+                                   removetranspose=True,
+                                   tini=tini,
+                                   tend=tend,
+                                   returnFig=returnFig)
+            for sector in hub.dfields['Nprod']['list']]
 
 
 def Generate_LinksNodes_CHIMES(hub, Matrices, Vectors, Scalars, idt0=0, idt1=-1, coloroffset=0):
