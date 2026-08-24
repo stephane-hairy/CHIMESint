@@ -281,10 +281,29 @@ def _complete_DFIELDS(
     return dfields
 
 
-_DFIELDS = _complete_DFIELDS(_DFIELDS)
-for k, v in _DFIELDS.items():
-    size = v.get('size', [])
-    if len(size) == 1:
-        v['size'] = [size[0], __DEFAULTFIELDS['size']['default'][1]]
-    else:
-        v['size'] = __DEFAULTFIELDS['size']['default']
+_DEFAULT_SIZE = __DEFAULTFIELDS['size']['default']
+
+
+def _normalize_sizes(dfields, default_size=_DEFAULT_SIZE):
+    """Bring every field's ``size`` to the two sectoral axes the engine allocates.
+
+    A field array has shape ``(nt, nx, nr, d1, d2)``: ``size`` names the two
+    sectoral axes ``d1`` and ``d2``. Declarations are completed, never replaced --
+    an explicit ``['Nprod', 'Nprod']`` is a coupling matrix and must stay one.
+    """
+    for key, spec in dfields.items():
+        size = list(spec.get('size') or [])
+        if len(size) == 0:
+            spec['size'] = list(default_size)
+        elif len(size) == 1:
+            spec['size'] = [size[0], default_size[1]]
+        elif len(size) == 2:
+            spec['size'] = size
+        else:
+            raise ValueError(
+                f"Field {key!r}: 'size' must have at most 2 entries, got {size!r}. "
+                f"CHIMES allocates exactly two sectoral axes.")
+    return dfields
+
+
+_DFIELDS = _normalize_sizes(_complete_DFIELDS(_DFIELDS))

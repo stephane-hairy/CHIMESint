@@ -35,7 +35,7 @@ Lot 0 (filet)  →  Lot A (correction)  →  Lot B (distribution)  →  Lot C (t
 |---|---|---|---|---|---|
 | SPEC-0 | Filet de sécurité golden-master | 🔴 P0 | 1 j | tout | ✅ fait |
 | SPEC-1 | Variables d'état incohérentes (solveur) | 🔴 P0 | 0,5 j | — | ✅ fait |
-| SPEC-2 | Tailles de champs écrasées au chargement | 🔴 P0 | 0,5 j | — | |
+| SPEC-2 | Tailles de champs écrasées au chargement | 🔴 P0 | 0,5 j | — | ✅ fait |
 | SPEC-3 | `reinterpolate_dfields` corrompt le hub | 🔴 P0 | 0,25 j | — | |
 | SPEC-4 | Vérification d'unités réactivée | 🟠 P1 | 0,5 j | — | |
 | SPEC-5 | Paquet installable (`pyproject`, modèles) | 🟠 P1 | 1,5 j | SPEC-8 | |
@@ -403,11 +403,11 @@ moteur n'a que deux axes sectoriels (`shape = (nt, nx, nr, d1, d2)`).
 
 ### Critères d'acceptation
 
-* [ ] Test : `_DFIELDS['Gamma']['size'] == ['Nprod', 'Nprod']`, idem `Xi`, `Mgamma`, `Mxi`,
+* [x] Test : `_DFIELDS['Gamma']['size'] == ['Nprod', 'Nprod']`, idem `Xi`, `Mgamma`, `Mxi`,
       `Minter`, `Minvest`, `MtransactY`, `MtransactI`.
-* [ ] Test : un champ sans `size` reçoit `['__ONE__', '__ONE__']`.
-* [ ] Test : `size=['Nprod','Nprod','Nprod']` lève `ValueError`.
-* [ ] Les 26 modèles tournent toujours, et le golden ne bouge **pas** (les modèles
+* [x] Test : un champ sans `size` reçoit `['__ONE__', '__ONE__']`.
+* [x] Test : `size=['Nprod','Nprod','Nprod']` lève `ValueError`.
+* [x] Les 26 modèles tournent toujours, et le golden ne bouge **pas** (les modèles
       redéclarent déjà leurs tailles ; si un golden bouge, c'est un modèle qui s'appuyait
       sur le bug — à documenter).
 
@@ -417,6 +417,72 @@ moteur n'a que deux axes sectoriels (`shape = (nt, nx, nr, d1, d2)`).
   `['__ONE__','__ONE__']` va soudain allouer une matrice `Nprod×Nprod`.
   **Mitigation** : le golden de SPEC-0 le détectera immédiatement ; auditer les modèles
   impactés un par un avant de régénérer.
+
+### Réalisation
+
+Tests : `tests/unit/chimes/libraries/test_field_sizes.py` (15 cas).
+Sans le correctif 13 échouent, avec le correctif 15 passent.
+
+La normalisation a été extraite en `_def_fields._normalize_sizes(dfields, default_size)`
+au lieu de rester une boucle au niveau module : c'est le seul moyen de tester la levée
+de `ValueError` sans provoquer un échec d'import du paquet. La boucle module appelle
+désormais `_DFIELDS = _normalize_sizes(_complete_DFIELDS(_DFIELDS))`.
+
+**Résultat mesuré** — 9 déclarations à deux entrées restaurées :
+
+| Champ | avant | après |
+|---|---|---|
+| `Gamma`, `Xi`, `Mgamma`, `Mxi`, `Minter`, `Minvest`, `MtransactY`, `MtransactI` | `['__ONE__','__ONE__']` | `['Nprod','Nprod']` |
+| `C` | `['__ONE__','__ONE__']` | `['Nprod','__ONE__']` |
+
+**Golden : 68/68 passés, aucune dérive.** Pas de régénération. La raison est que tous les
+modèles vivants qui manipulent ces champs sont monosectoriels par défaut (`Nprod = 1`),
+donc `['Nprod','Nprod']` et `['__ONE__','__ONE__']` allouent la même forme `(1, 1)` ;
+et les modèles multisectoriels (`E-CHIMES`, `MULTI*`) redéclaraient déjà les tailles via
+`fill_dimensions`. La correction lève le plancher sans déplacer les valeurs.
+
+### Découvertes pendant l'implémentation
+
+**1. Les 3 échecs golden `E-CHIMES0::{2Goodwin,5Goodwin,SimpleTri}` ne sont pas débloqués
+par SPEC-2 — vérifié, ils échouent à l'identique.** La cause racine est dans le fichier
+modèle, pas dans le cœur :
+
+`models/ECHIMES/NotIncorporated/_model_E-CHIMES0.py:105` calcule
+`ibasket = O.sprod(inflation, basket)`. `fill_dimensions` classe en `vector` tout champ
+présent dans `_LOGICS` et absent de la liste `scalar` — mais `inflation` est **commenté**
+dans `_LOGICS` (ligne 167 : `# 'inflation':{ 'value' : 0 },`). Il n'est donc pas vu par
+`fill_dimensions` et retombe sur la bibliothèque, où `inflation` n'a aucun `size` déclaré
+→ scalaire `(1,1,1,1)`, alors que `basket` est `(1,1,Nprod,1)`. Le `matmul` de `sprod`
+casse dès `Nprod > 1`.
+
+Le modèle jumeau `models/ECHIMES/_model_E-CHIMES.py:177` déclare bien
+`'inflation': {'value': 0}` et fonctionne : c'est exactement la ligne qui manque.
+
+Deux corrections possibles, aucune ne relève de SPEC-2 :
+*(a)* décommenter la déclaration dans `_model_E-CHIMES0.py` — correction locale d'un
+modèle rangé sous `NotIncorporated/` ; *(b)* déclarer `'size': ['Nprod']` pour
+`inflation` dans `fields_library.py` — changement de sémantique de la bibliothèque, à
+instruire séparément. **À trancher, proposé pour SPEC-7.**
+
+Enseignement transposable : `fill_dimensions` échoue silencieusement sur les champs
+qu'un modèle utilise sans les déclarer. Un garde-fou (lever si un argument d'une `func`
+n'est ni dans `_LOGICS` ni dimensionné explicitement) relève de SPEC-4.
+
+**2. Clé dupliquée dans `fields_library.py` : `b` est déclaré deux fois**, ligne 422
+(groupe `ECHIMES`, avec `'size': ['Nprod']`) et ligne 526 (groupe `Production`, sans
+`size`). La fusion des groupes est un « dernier gagne » silencieux : la déclaration
+`Production` écrase celle d'`ECHIMES` et `b` finit scalaire, taille déclarée perdue.
+Ce n'est pas la normalisation qui l'écrase — SPEC-2 ne le répare donc pas. Il faut un
+test d'unicité des clés à travers les groupes d'`ADDITIONAL_FIELDS`. **Ajouté au
+périmètre de SPEC-9.**
+
+**3. Deux modèles vivants s'appuyaient sur le bug sans le savoir** :
+`models/Core/_model_CHI.py` déclare `'Gamma': {'value': 0.2}` et `'Xi': {'value': 1}`
+comme paramètres sans `size` et n'appelle pas `fill_dimensions` ;
+`models/ICED/_model_ICED.py` fait de même pour `Gamma`. Ils héritent maintenant de
+`['Nprod','Nprod']`. Sans conséquence tant que `Nprod = 1` (le golden le confirme), mais
+ces modèles casseront à la première tentative multisectorielle. **À signaler dans le
+`CHANGELOG` de SPEC-6.**
 
 ---
 
