@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chimes"
+version = "0.9.0"
+description = "A tensor-based library to prototype, explore and couple dynamical models"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE.txt" }
+authors = [{ name = "Paul Valcke", email = "pv229@georgetown.edu" }]
+urls = { Homepage = "https://environmentaljustice.georgetown.edu/#" }
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Natural Language :: English",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering",
+]
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.10",
+  "pandas>=2.0",
+  "matplotlib>=3.7",
+  "plotly>=5.18",
+  "pyvis>=0.3",
+  "pylatexenc>=2.10",
+  "cloudpickle>=3.0",
+  "tabulate>=0.9",
+  "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+notebook = ["ipywidgets>=8.0", "itables>=1.6", "ipympl>=0.9"]
+data = ["redivis", "python-dotenv"]
+dev = ["pytest>=7.4", "pytest-cov", "flake8", "build"]
+
+[tool.setuptools.packages.find]
+include = ["chimes*"]
+
+[tool.setuptools.package-data]
+chimes = ["models/*.py", "models/**/*.py"]
+
+[tool.setuptools.exclude-package-data]
+chimes = ["config.yml"]

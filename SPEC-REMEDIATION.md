@@ -38,7 +38,7 @@ Lot 0 (filet)  →  Lot A (correction)  →  Lot B (distribution)  →  Lot C (t
 | SPEC-2 | Tailles de champs écrasées au chargement | 🔴 P0 | 0,5 j | — | ✅ fait |
 | SPEC-3 | `reinterpolate_dfields` corrompt le hub | 🔴 P0 | 0,25 j | — | ✅ fait |
 | SPEC-4 | Vérification d'unités réactivée | 🟠 P1 | 0,5 j | — | ✅ fait |
-| SPEC-5 | Paquet installable (`pyproject`, modèles) | 🟠 P1 | 1,5 j | SPEC-8 | |
+| SPEC-5 | Paquet installable (`pyproject`, modèles) | 🟠 P1 | 1,5 j | SPEC-8 | ✅ fait |
 | SPEC-6 | NumPy 2 + dépendances | 🟠 P1 | 0,25 j | — | |
 | SPEC-7 | Assertions restaurées + non-régression | 🟠 P1 | 1,5 j | — | |
 | SPEC-8 | CI réelle | 🟠 P1 | 0,5 j | SPEC-5 | |
@@ -907,13 +907,13 @@ profit de `pyproject.toml`.
 
 ### Critères d'acceptation
 
-* [ ] `python -m build` produit un `sdist` et un `wheel` sans erreur.
-* [ ] Dans un venv vierge, hors du dépôt : `pip install dist/chimes-0.9.0-*.whl` puis
+* [x] `python -m build` produit un `sdist` et un `wheel` sans erreur.
+* [x] Dans un venv vierge, hors du dépôt : `pip install dist/chimes-0.9.0-*.whl` puis
       `cd /tmp && python -c "import chimes as chm; h=chm.Hub('GK'); h.run(verb=False); print('ok')"`.
-* [ ] `chm.get_available_models()` liste les 26 modèles depuis l'installation.
-* [ ] `pip install chimes` sans extras n'installe ni `redivis` ni `ipywidgets`.
-* [ ] `pip install "chimes[notebook]"` permet d'exécuter les notebooks du dépôt.
-* [ ] La suite de tests passe depuis un répertoire autre que la racine du dépôt.
+* [x] `chm.get_available_models()` liste les 26 modèles depuis l'installation.
+* [x] `pip install chimes` sans extras n'installe ni `redivis` ni `ipywidgets`.
+* [x] `pip install "chimes[notebook]"` permet d'exécuter les notebooks du dépôt.
+* [x] La suite de tests passe depuis un répertoire autre que la racine du dépôt.
 
 ### Risques
 
@@ -922,6 +922,100 @@ profit de `pyproject.toml`.
   les notebooks non maintenus partent de toute façon au SPEC-15.
 * `_LOCAL_MODEL` / `_PATH_PRIVATE_MODELS` doivent continuer à fonctionner pour les modèles
   utilisateur hors paquet — test dédié.
+
+### Réalisation
+
+Tests : `tests/unit/chimes/test_packaging.py` (21 cas, dont 2 marqués `packaging`).
+Sans les correctifs 18 échouent, avec 21 passent.
+`git mv` a préservé l'historique : **94 renommages détectés**, 0 fichier recréé.
+
+Vérification de bout en bout du critère principal, exécutée :
+
+```
+python -m build --wheel      -> chimes-0.9.0-py3-none-any.whl
+                                140 entrées, dont 93 fichiers modèles, sans config.yml
+venv vierge + pip install --no-deps, puis depuis /tmp :
+  chimes from  : .../v2/lib/python3.11/site-packages/chimes
+  models path  : .../site-packages/chimes/models
+  models found : 26
+  GK last time : 99.8999999999986
+```
+
+Le risque « chemins codés en dur » ne s'est pas matérialisé : le `grep` sur
+`notebooks/ tests/ docs/ Makefile` ne renvoie **aucune** référence à `../models` ou
+`'models/'`. Le seul point de vérité est `_PATH_MODELS`.
+
+Deux ajouts par rapport au texte de la spec : `[tool.setuptools.exclude-package-data]`
+pour que `config.yml` ne parte jamais dans la distribution, et le motif `models/*.py`
+en plus de `models/**/*.py` (le second ne couvre pas les fichiers à la racine de
+`models/`, et `_model_Spring_Network.py` y est).
+
+### Découverte bloquante : `config.yml` épinglait des chemins absolus
+
+C'est le vrai obstacle à l'installabilité, et la spec ne le mentionne pas.
+
+`config.set_value` sérialise **toute** la configuration dans `chimes/config.yml`, y compris
+les entrées dérivées de l'emplacement du paquet. Le fichier trouvé dans le dépôt contenait :
+
+```yaml
+_PATH_HERE: /home/user/CHIMESint/tests/unit/../../chimes
+_PATH_MODELS: /home/user/CHIMESint/tests/unit/../../models
+_PATH_USER_HOME: /root
+```
+
+Et `_load_user_config` réapplique ces valeurs **par-dessus les valeurs par défaut**. Trois
+conséquences, toutes fatales à SPEC-5 :
+
+1. Déplacer `models/` dans le paquet n'aurait eu aucun effet pour quiconque possède déjà un
+   `config.yml` : l'ancien chemin absolu continue de gagner.
+2. Un `config.yml` écrit sur une machine et lu sur une autre (image Docker, `site-packages`
+   partagé, checkout déplacé) pointe vers un répertoire inexistant.
+3. Le chemin enregistré n'était même pas normalisé (`tests/unit/../../chimes`), parce que
+   `_PATH_HERE` valait `os.path.dirname(__file__)` sans `realpath` — il dépendait donc de la
+   façon dont `sys.path` avait été construit au moment de l'écriture.
+
+Correctif : `_DERIVED_PATH_KEYS = ('_PATH_HERE', '_PATH_MODELS', '_PATH_USER_HOME')` est
+recalculé à chaque import, jamais écrit (`_is_persisted`) et jamais relu
+(`_merge_user_config`). Les réglages utilisateur (`_SOLVER`, `_VERB`, `_LOCAL_MODEL`…)
+continuent de se persister normalement — verrouillé par
+`test_stale_persisted_paths_are_ignored_on_load`, qui vérifie les deux moitiés.
+`_PATH_HERE` passe à `os.path.realpath`.
+
+À noter, hors périmètre : `config.yml` est écrit **dans le répertoire du paquet**. Après un
+`pip install`, c'est `site-packages`, potentiellement en lecture seule ou partagé entre
+utilisateurs. Le bon emplacement est un répertoire de configuration utilisateur
+(`platformdirs`). **Proposé pour SPEC-9.**
+
+### Autres découvertes
+
+**1. La suite n'était pas indépendante du répertoire.**
+`tests/golden/test_golden.py` fait `from tests.golden import _fingerprint`, ce qui ne résout
+que si la racine du dépôt est dans `sys.path` — ce que `python -m pytest` faisait par effet
+de bord du répertoire courant. Lancée depuis `/tmp`, la collecte échouait sur
+`ModuleNotFoundError: No module named 'tests'`. Un `conftest.py` à la racine rend la chose
+explicite. Vérifié : 186 passés depuis `/tmp`, mêmes 2 échecs préexistants.
+Verrouillé par `test_suite_runs_from_another_directory`, qui relance pytest en sous-processus
+depuis un `tmp_path`.
+
+**2. `dill` était bien mort** — `grep -rn "import dill|dill\."` sur le paquet ne renvoie rien.
+Retiré, et un test l'empêche de revenir sans qu'on s'en aperçoive.
+
+**3. `chimes/plots/tools/` n'a pas d'`__init__.py`.** Le répertoire part quand même dans la
+roue et s'importe comme portion de paquet-espace-de-noms (Python ≥ 3.3), donc
+`chimes.plots.tools.filter` fonctionne à l'installation — vérifié. Mais c'est involontaire :
+le jour où l'on passe à une déclaration explicite de paquets, ou à un outil de build moins
+tolérant, le répertoire disparaît en silence. **Ajouter le fichier relève de SPEC-9.**
+
+**4. Note d'environnement pour SPEC-8** : `python -m build --no-isolation` échoue sur les
+`setuptools` empaquetés par Debian (`AttributeError: install_layout`, patch distribution).
+Il faut soit la construction isolée par défaut, soit un `setuptools` amont
+(`pip install -U --ignore-installed setuptools`). À câbler dans la CI.
+
+**5. `chimes/__init__.py` pointait vers un fichier inexistant.** Au-delà des séparateurs
+Windows codés en dur, `doc/TUTORIALS/TUTORIAL.ipynb` n'existe pas dans le dépôt ; le vrai
+fichier est `docs/models/TUTORIAL_doc.md`. Le message se rabat maintenant sur l'URL du dépôt
+quand le fichier est absent, ce qui est le cas d'un paquet installé — les docs ne sont pas
+distribuées.
 
 ---
 

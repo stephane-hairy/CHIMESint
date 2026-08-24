@@ -1,15 +1,1 @@
-####### Requirements without Version Specifiers #######
-numpy
-scipy
-pyvis
-matplotlib
-pandas
-plotly
-pylatexenc
-dill 
-ipywidgets
-itables
-redivis
-tabulate
-python-dotenv
-ipympl
+-e .[dev,notebook]
