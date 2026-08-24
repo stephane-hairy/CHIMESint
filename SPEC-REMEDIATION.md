@@ -1,0 +1,1460 @@
+# CHIMES — Spécification de remédiation
+
+**Version** 1.0 · **Cible** branche `claude/analyze-modeling-core-m3hbuo` · **Base** `devel` @ `9f6ee4e`
+
+Ce document spécifie l'ensemble des modifications issues de l'audit du cœur de CHIMES.
+Chaque item est autonome : contexte, preuve de l'état actuel, comportement cible,
+fichiers touchés, critères d'acceptation, risques.
+
+---
+
+## 0. Principes
+
+1. **Aucune correction sans test de non-régression écrit d'abord.** Le Lot 0 est bloquant
+   pour tout le reste.
+2. **Un lot = une PR.** Les lots A à F sont indépendants sauf dépendances explicites.
+3. **Pas de changement de comportement silencieux.** Toute correction qui modifie des
+   résultats numériques publiés doit être signalée dans le `CHANGELOG` avec l'ordre de
+   grandeur de l'écart mesuré.
+4. **Définition de « fait »** : le code est modifié, un test échoue sans le correctif et
+   passe avec, la CI est verte, le `CHANGELOG` est à jour.
+
+### Ordre d'exécution recommandé
+
+```
+Lot 0 (filet)  →  Lot A (correction)  →  Lot B (distribution)  →  Lot C (tests/CI)
+                                                                        ↓
+                                      Lot D (hygiène) ─────────────────┤
+                                      Lot E (fonctionnalités) ─────────┤
+                                      Lot F (structurel, décisions) ───┘
+```
+
+### Tableau de bord
+
+| ID | Titre | Priorité | Effort | Bloque |
+|---|---|---|---|---|
+| SPEC-0 | Filet de sécurité golden-master | 🔴 P0 | 1 j | tout |
+| SPEC-1 | Variables d'état incohérentes (solveur) | 🔴 P0 | 0,5 j | — |
+| SPEC-2 | Tailles de champs écrasées au chargement | 🔴 P0 | 0,5 j | — |
+| SPEC-3 | `reinterpolate_dfields` corrompt le hub | 🔴 P0 | 0,25 j | — |
+| SPEC-4 | Vérification d'unités réactivée | 🟠 P1 | 0,5 j | — |
+| SPEC-5 | Paquet installable (`pyproject`, modèles) | 🟠 P1 | 1,5 j | SPEC-8 |
+| SPEC-6 | NumPy 2 + dépendances | 🟠 P1 | 0,25 j | — |
+| SPEC-7 | Assertions restaurées + non-régression | 🟠 P1 | 1,5 j | — |
+| SPEC-8 | CI réelle | 🟠 P1 | 0,5 j | SPEC-5 |
+| SPEC-9 | Code mort et noms indéfinis | 🟡 P2 | 1 j | — |
+| SPEC-10 | Logging au lieu de `print` | 🟡 P2 | 0,5 j | — |
+| SPEC-11 | Couplage externe conscient des étages RK | 🟡 P2 | 1,5 j | SPEC-1 |
+| SPEC-12 | Analyse dimensionnelle réelle | 🟢 P3 | 3 j | SPEC-4 |
+| SPEC-13 | Sensibilité en un seul run vectorisé | 🟢 P3 | 2 j | SPEC-1 |
+| SPEC-14 | Extraction du micro-noyau | 🔵 P4 | 10 j | Lots A-D |
+| SPEC-15 | Poids du dépôt / historique git | ⚪ décision | 0,5 j | — |
+
+Total Lots 0+A+B+C : **~7,5 jours**. C'est le périmètre qui rend le dépôt utilisable et publiable.
+
+---
+
+# LOT 0 — Filet de sécurité
+
+## SPEC-0 · Golden-master de référence
+
+**Priorité** 🔴 P0 · **Effort** 1 j · **Bloque** tous les autres lots
+
+### Problème
+
+Les corrections SPEC-1 et SPEC-2 modifient des valeurs numériques. Sans référence
+enregistrée avant intervention, impossible de distinguer « la correction a changé ce
+qu'elle devait changer » de « la correction a cassé autre chose ».
+
+### Cible
+
+Un script qui, pour chaque modèle disponible et chaque preset, enregistre une empreinte
+numérique compacte des trajectoires, et un test qui la compare.
+
+### Implémentation
+
+Nouveau fichier `tests/golden/generate_golden.py` :
+
+```python
+"""Génère les empreintes de référence. À relancer UNIQUEMENT sur décision explicite."""
+import hashlib, json, numpy as np, chimes as chm
+
+def fingerprint(hub):
+    """Empreinte stable et compacte d'un run : par champ, quelques statistiques."""
+    R = hub.get_dfields()
+    out = {}
+    for k in sorted(hub.dmisc['dfunc_order']['differential']
+                    + hub.dmisc['dfunc_order']['statevar']):
+        v = np.asarray(R[k]['value'], dtype=float)
+        finite = v[np.isfinite(v)]
+        out[k] = {
+            'shape': list(v.shape),
+            'n_nonfinite': int(v.size - finite.size),
+            'first': _r(v.reshape(v.shape[0], -1)[0]),
+            'last':  _r(v.reshape(v.shape[0], -1)[-1]),
+            'mean':  _r(finite.mean()) if finite.size else None,
+            'std':   _r(finite.std())  if finite.size else None,
+        }
+    return out
+
+def _r(x, nd=10):
+    """Arrondi à 10 chiffres significatifs pour tolérer le bruit inter-plateformes."""
+    a = np.asarray(x, dtype=float)
+    with np.errstate(all='ignore'):
+        out = np.where(np.isfinite(a), np.round(a, nd), np.nan)
+    return out.tolist() if out.ndim else float(out)
+```
+
+Le golden est écrit dans `tests/golden/golden.json` (JSON, versionné, lisible en diff).
+
+Test associé `tests/golden/test_golden.py` :
+
+* charge `golden.json` ;
+* rejoue chaque (modèle, preset) ;
+* compare champ par champ avec `rtol=1e-9` ;
+* en cas d'écart, **affiche le nom du champ et l'écart relatif**, pas un simple `False`.
+
+Le test est marqué `@pytest.mark.golden` pour pouvoir être exclu pendant le développement.
+
+### Procédure d'usage pendant les corrections
+
+1. Générer `golden.json` sur `devel` **avant** toute modification. Commit dédié.
+2. Après chaque correction, lancer `pytest -m golden`.
+3. Les écarts attendus (SPEC-1 sur les `statevar`, SPEC-2 sur les tailles) sont
+   **documentés champ par champ** dans la PR, puis le golden est régénéré dans un commit
+   séparé nommé `chore(golden): regenerate after SPEC-N`.
+
+### Critères d'acceptation
+
+* [ ] `pytest -m golden` passe sur `devel` non modifié.
+* [ ] Le golden couvre les 26 modèles et tous leurs presets.
+* [ ] `golden.json` < 2 Mo.
+* [ ] Une modification artificielle du solveur (ex. `dt/5.` au lieu de `dt/6.` dans RK4)
+      fait échouer le test — vérifié manuellement.
+
+### Risques
+
+* Modèles stochastiques (`stochastic`, `Attractor1D`, `Agents_Vicsek`, `_EXTERNALCOUPLING`)
+  utilisent `np.random` sans graine → empreinte non reproductible.
+  **Mitigation** : `np.random.seed(0)` avant chaque run dans le générateur *et* le test ;
+  si un modèle reste instable, le lister dans `NONDETERMINISTIC = {...}` et ne comparer
+  que `shape` et `n_nonfinite`.
+
+---
+
+# LOT A — Correction (bloquant)
+
+## SPEC-1 · Les variables d'état stockées ne correspondent pas à la solution
+
+**Priorité** 🔴 P0 · **Effort** 0,5 j · **Fichiers** `chimes/_core_functions/_solvers.py`
+
+### Problème
+
+`get_func_dydt` renvoie `copy(dydt), dbuffer` (`_solvers.py:190`). `dbuffer` est renvoyé
+**par référence**. `_rk4` capture ce dictionnaire au 1er étage, mais l'objet est ensuite
+muté par les 3 étages suivants. Le solveur stocke donc, à l'indice `n`, les `statevar`
+évaluées **au 4e étage RK**, c'est-à-dire en `y_{n-1} + dt·k3` — un point qui n'est pas la
+solution acceptée `y_n`.
+
+Avec `solver='rk1'`, il n'y a qu'un étage : les `statevar` stockées à l'indice `n` sont
+celles de `y_{n-1}`, soit **un décalage d'un pas de temps complet**.
+
+### Preuve
+
+Reproduction du chemin de code réel (buffer partagé renvoyé par référence) :
+
+```
+statevar aux 4 étages RK        : [10.0, 9.5, 9.525, 9.0475]
+valeur STOCKÉE par le solveur   : 9.0475      ← étage 4
+valeur cohérente avec y_n       : 9.048375
+```
+
+Décalage exact en Euler, sur Lorenz `dt=0.01` :
+
+```
+rk1 : max|D[n] − D_recalculé[n]|   = 1.441
+rk1 : max|D[n] − D_recalculé[n−1]| = 0.0     ← lag d'un dt exactement
+```
+
+Écart au `dt=0.1` par défaut, run standard vs recalcul exact :
+
+| modèle | pire écart relatif | champ |
+|---|---|---|
+| `Goodwin_example_short` | 0,001 % | `Y` |
+| `GK` | **2,901 %** | `phillips` |
+| `E-CHIMES` | 0,000 % | `I` |
+
+L'échappatoire existante `run(ComputeStatevarEnd=True)` ramène l'écart à `0.0` exactement,
+mais **n'est pas le défaut** et n'est mentionnée nulle part dans le README.
+
+### Cible
+
+Après un `run()` avec les paramètres par défaut, pour tout `k` de `statevar` et tout
+indice `i` :
+
+```
+dfields[k]['value'][i] == dfields[k]['func'](**{différentiels et paramètres à l'indice i})
+```
+
+à la précision machine, pour `rk1` comme pour `rk4`.
+
+### Implémentation
+
+Deux modifications, sans coût mesurable (validé : **0,97×** le temps actuel).
+
+**1. `_rk4` / `_rk1` renvoient un instantané de l'étage 1, pas un alias.**
+
+```python
+def _rk4(dydt_func=None, dt=None, y=None):
+    dy1_on_dt, buffer = dydt_func(y)
+    state = dict(buffer)          # instantané : les étages suivants REBINDENT les entrées
+    dy2_on_dt, _ = dydt_func({k: y[k] + dy1_on_dt[k] * dt / 2. for k in y})
+    dy3_on_dt, _ = dydt_func({k: y[k] + dy2_on_dt[k] * dt / 2. for k in y})
+    dy4_on_dt, _ = dydt_func({k: y[k] + dy3_on_dt[k] * dt      for k in y})
+    yend = {k: y[k] + (dy1_on_dt[k] + 2*dy2_on_dt[k]
+                       + 2*dy3_on_dt[k] + dy4_on_dt[k]) * dt / 6 for k in y}
+    return yend, state
+
+
+def _rk1(dydt_func=None, dt=None, y=None):
+    dy1_on_dt, buffer = dydt_func(y)
+    state = dict(buffer)
+    return {k: y[k] + dy1_on_dt[k] * dt for k in y}, state
+```
+
+> `dict(buffer)` suffit : `func` **rebinde** systématiquement `dbuffer[k]` à un nouvel objet
+> (`dbuffer[k0] = y[k0]` puis `dbuffer[k0] = func(...)`), il ne mute jamais un tableau en
+> place. Une copie superficielle du dictionnaire est donc un instantané correct, et son
+> coût est négligeable devant une évaluation d'étage.
+
+**2. `solve()` stocke l'instantané à l'indice `ii-1`, pas `ii`.**
+
+L'instantané renvoyé par l'étage 1 du pas `ii` est `statevar(y_{ii-1})` : c'est exactement
+la valeur due à l'indice `ii-1`. Décaler le stockage rend la cohérence exacte **sans aucune
+évaluation supplémentaire dans la boucle**. Une seule évaluation additionnelle, hors boucle,
+ferme le dernier indice.
+
+```python
+    ii = stepini
+    for ii in range(stepini + 1, stepend):
+        if dverb['verb'] > 0:
+            t0 = _hub_check._print_or_wait(ii=ii, nt=dfields['nt']['value'], t0=t0, **dverb)
+
+        y, state = (_rk1 if solver == 'rk1' else _rk4)(
+            dydt_func=dydt_func, dt=dfields['dt']['value'], y=y)
+
+        # `state` contient les statevar évaluées en y_{ii-1}
+        if not ComputeStatevarEnd:
+            for k0 in lstate:
+                dfields[k0]['value'][ii - 1, ...] = state[k0]
+
+        for k0 in lode:
+            dfields[k0]['value'][ii, ...] = y[k0]
+
+    # une évaluation hors boucle pour fermer le dernier indice
+    if not ComputeStatevarEnd and stepend > stepini + 1:
+        _, state = dydt_func(y)
+        for k0 in lstate:
+            dfields[k0]['value'][stepend - 1, ...] = state[k0]
+```
+
+**3. `ComputeStatevarEnd` devient redondant** : le conserver pour compatibilité, mais
+émettre un `DeprecationWarning` indiquant que le comportement par défaut est désormais
+exact. Ne pas le retirer dans cette PR.
+
+### Validation obtenue sur le prototype
+
+Comparaison du solveur proposé contre la référence exacte (`ComputeStatevarEnd=True`) :
+
+| modèle | pire écart relatif sur les `statevar` |
+|---|---|
+| `Goodwin_example_short` | **0.000e+00** |
+| `GK` | **0.000e+00** |
+| `Lorenz_Attractor` | **0.000e+00** |
+| `E-CHIMES` | **0.000e+00** |
+| `CHI` | **0.000e+00** |
+
+Coût, hub construit une seule fois, seule l'intégration chronométrée :
+
+| cas | actuel | proposé | rapport |
+|---|---|---|---|
+| `E-CHIMES` / `SimpleTri`, nt=5000 | 6,519 s | 6,331 s | **0,97×** |
+| `GK`, nt=100000 | 37,183 s | 36,307 s | **0,98×** |
+
+### Critères d'acceptation
+
+* [ ] Nouveau test `tests/unit/chimes/core/test_solver_consistency.py` : pour
+      `{Goodwin_example_short, GK, Lorenz_Attractor, E-CHIMES, CHI}` × `{rk1, rk4}`,
+      recalcule chaque `statevar` depuis les différentiels stockés et assert
+      `np.allclose(..., rtol=1e-12, atol=0)`.
+* [ ] Ce test **échoue** sur `devel` non corrigé (vérifié explicitement dans la PR).
+* [ ] L'ordre 4 du RK4 sur les différentiels reste vérifié (test dédié : ratio d'erreur
+      ≥ 12 en divisant `dt` par 2 sur Lorenz à `t=0.8` contre `scipy.solve_ivp` rtol=1e-13).
+* [ ] Le golden est régénéré dans un commit séparé, et la PR liste les champs dont
+      l'empreinte a bougé avec l'ordre de grandeur.
+* [ ] Le mode reprise `run(steps=N)` produit le même résultat qu'un run complet — test.
+* [ ] Aucune régression de perf > 5 % sur `E-CHIMES` nt=5000.
+
+### Risques
+
+* **Tous les résultats publiés avec CHIMES changent** (jusqu'à ~3 % sur `phillips` de `GK`).
+  C'est la correction d'une erreur, pas une régression, mais elle doit être annoncée
+  explicitement dans le `CHANGELOG` et dans les notes de version.
+* Le mode reprise réécrit l'indice `stepini` avec l'instantané de l'étage 1. C'est la
+  valeur correcte (identique à ce que `reset()` y a mis) — à vérifier par test.
+
+---
+
+## SPEC-2 · Les tailles déclarées dans la bibliothèque de champs sont écrasées
+
+**Priorité** 🔴 P0 · **Effort** 0,5 j · **Fichiers** `chimes/libraries/_def_fields.py`
+
+### Problème
+
+`_def_fields.py:285-290`, exécuté au moment de l'import :
+
+```python
+for k, v in _DFIELDS.items():
+    size = v.get('size', [])
+    if len(size) == 1:
+        v['size'] = [size[0], __DEFAULTFIELDS['size']['default'][1]]
+    else:
+        v['size'] = __DEFAULTFIELDS['size']['default']   # ← écrase TOUTE taille à 2 éléments
+```
+
+La branche `else` attrape aussi bien `size == []` (cas voulu) que
+`size == ['Nprod', 'Nprod']` (cas à préserver).
+
+### Preuve
+
+```
+Gamma   ['__ONE__', '__ONE__']     déclaré ['Nprod','Nprod']
+Xi      ['__ONE__', '__ONE__']     déclaré ['Nprod','Nprod']
+Mgamma  ['__ONE__', '__ONE__']     déclaré ['Nprod','Nprod']
+```
+
+Sur les 28 déclarations `'size'` de `fields_library.py` :
+18 vecteurs `['Nprod']` survivent (longueur 1 → branche `if`),
+**9 déclarations à 2 éléments sont annulées**, dont les **8 matrices de couplage
+inter-sectoriel** — c'est-à-dire exactement le cœur du multisectoriel.
+
+Conséquence observable : chaque fichier modèle doit redéclarer les tailles via
+`fill_dimensions`, sinon les matrices sont scalaires.
+
+### Cible
+
+Une taille explicitement déclarée dans la bibliothèque est conservée telle quelle.
+Seules les tailles absentes ou incomplètes sont complétées.
+
+### Implémentation
+
+```python
+_DEFAULT_SIZE = __DEFAULTFIELDS['size']['default']
+
+for k, v in _DFIELDS.items():
+    size = list(v.get('size') or [])
+    if len(size) == 0:
+        v['size'] = list(_DEFAULT_SIZE)
+    elif len(size) == 1:
+        v['size'] = [size[0], _DEFAULT_SIZE[1]]
+    elif len(size) == 2:
+        v['size'] = size                      # ← déclaration explicite préservée
+    else:
+        raise ValueError(
+            f"Field {k!r}: 'size' must have at most 2 entries, got {size!r}. "
+            f"CHIMES supports two sectoral axes.")
+```
+
+Une taille à plus de 2 éléments doit lever, pas être silencieusement tronquée : le
+moteur n'a que deux axes sectoriels (`shape = (nt, nx, nr, d1, d2)`).
+
+### Critères d'acceptation
+
+* [ ] Test : `_DFIELDS['Gamma']['size'] == ['Nprod', 'Nprod']`, idem `Xi`, `Mgamma`, `Mxi`,
+      `Minter`, `Minvest`, `MtransactY`, `MtransactI`.
+* [ ] Test : un champ sans `size` reçoit `['__ONE__', '__ONE__']`.
+* [ ] Test : `size=['Nprod','Nprod','Nprod']` lève `ValueError`.
+* [ ] Les 26 modèles tournent toujours, et le golden ne bouge **pas** (les modèles
+      redéclarent déjà leurs tailles ; si un golden bouge, c'est un modèle qui s'appuyait
+      sur le bug — à documenter).
+
+### Risques
+
+* Un modèle qui déclare `Gamma` sans `size` et comptait sur la valeur écrasée à
+  `['__ONE__','__ONE__']` va soudain allouer une matrice `Nprod×Nprod`.
+  **Mitigation** : le golden de SPEC-0 le détectera immédiatement ; auditer les modèles
+  impactés un par un avant de régénérer.
+
+---
+
+## SPEC-3 · `reinterpolate_dfields` laisse le hub dans un état incohérent
+
+**Priorité** 🔴 P0 · **Effort** 0,25 j · **Fichiers** `chimes/_core_functions/_calculate_methods.py`
+
+### Problème
+
+En fin de `reinterpolate_dfields` (`_calculate_methods.py`, ~ligne 742) :
+
+```python
+self.dflags['run'][0] = N - 1
+self.dflags['reinterpolated'] = True
+self.dfields['nt']['value'] = N          # ← écrit dans une COPIE
+self.dfields['dt']['value'] = self.dfields['Tsim']['value'] / N
+```
+
+`dfields` est une **propriété** (`_core.py`) qui renvoie
+`self.get_dfields(returnas=dict)`, lequel construit un nouveau dictionnaire via
+`_utils._get_dict_subset`. Les affectations partent donc dans un objet temporaire.
+`nt` et `dt` ne sont jamais mis à jour dans `self._dfields`.
+
+Même remarque pour `self.dflags['run'][0]` : `dflags` est une propriété en lecture seule,
+mais elle renvoie le dict lui-même donc la mutation d'élément passe — comportement
+accidentellement correct, à rendre explicite.
+
+### Preuve
+
+```
+>>> h = chm.Hub('GK'); h.run(NtimeOutput=50)
+nt reporté : 1000    longueur réelle des tableaux : 50    dt : 0.1  (attendu 2.0)
+>>> h.run()
+IndexError: index 50 is out of bounds for axis 0 with size 50
+```
+
+Ce chemin n'est pas exotique : `run_sensitivity` appelle `run(NtimeOutput=Noutput)` avec
+`Noutput=500` **par défaut**.
+
+### Cible
+
+Après `reinterpolate_dfields(N)`, le hub est cohérent : `nt == N`,
+`dt == Tsim / N`, toutes les trajectoires ont la longueur `N`, et un `run()` ultérieur
+fonctionne (après `reset()`).
+
+### Implémentation
+
+1. Écrire dans `self._dfields`, pas dans `self.dfields` :
+
+```python
+self._dflags['run'] = [N - 1, float(newt[-1, 0])]
+self._dflags['reinterpolated'] = True
+self._dfields['nt']['value'] = N
+self._dfields['dt']['value'] = self._dfields['Tsim']['value'] / N
+```
+
+2. `time` est bien dans `dfunc_order['differential']` (vérifié) et est donc déjà
+   réinterpolé par la boucle — ne rien changer, mais l'ajouter au test.
+
+3. Ajouter un garde-fou en tête de `run()` :
+
+```python
+if self._dflags.get('reinterpolated'):
+    raise RuntimeError(
+        "This hub was reinterpolated (its time grid was resampled) and cannot be run "
+        "again. Call hub.reset() first, or keep a copy before reinterpolating.")
+```
+
+4. Auditer les autres écritures via la propriété `dfields` :
+   `grep -n "self\.dfields\[.*\]\[.*\] *=" chimes/` doit ne rien renvoyer après correction.
+
+### Critères d'acceptation
+
+* [ ] Test : `h.run(NtimeOutput=50)` ⇒ `h.get_dfields()['nt']['value'] == 50`,
+      `dt == Tsim/50`, `time` de longueur 50, tous les champs de longueur 50.
+* [ ] Test : `h.run(NtimeOutput=50); h.reset(); h.run()` fonctionne.
+* [ ] Test : `h.run(NtimeOutput=50); h.run()` lève `RuntimeError` avec un message explicite
+      (et non `IndexError`).
+* [ ] `run_sensitivity()` par défaut renvoie des hubs cohérents (`nt` == `Noutput`).
+* [ ] `grep` d'écriture via la propriété : 0 occurrence.
+
+---
+
+## SPEC-4 · Réactiver la vérification d'unités et de types
+
+**Priorité** 🟠 P1 · **Effort** 0,5 j · **Fichiers** `chimes/libraries/_def_fields.py`,
+`models/ICED/_model_3Capital.py`
+
+### Problème
+
+Dans `_complete_DFIELDS` (`_def_fields.py:218-270`), tout le bloc de vérification de type
+et d'unités est **à l'intérieur d'une chaîne triple-quote** : ~50 lignes de code mort.
+Le paramètre `check=True` ne vérifie rien, et `dfail` est construit puis jamais lu
+(`flake8 F841`).
+
+### Preuve
+
+Un modèle qui additionne une longueur et un temps :
+
+```python
+_LOGICS = dict(
+    differential=dict(x={'func': lambda x, y: x + y, 'initial': 1., 'units': 'm'}),
+    statevar=dict(   y={'func': lambda x: x * 2,                    'units': 'y'}),
+)
+```
+
+→ tourne sans le moindre message.
+
+### Coût réel de la migration : négligeable
+
+Audit sur les 208 champs de la bibliothèque et les 26 modèles chargés :
+
+```
+champs de bibliothèque non conformes : 0 / 208
+paires (champ, unités) non conformes dans les modèles : 1
+  Emission   units='Carbon.y^{-1}'   dans ['3Capital', 'ICED']
+```
+
+**Une seule correction** : `'Carbon'` n'est pas dans la liste blanche, l'unité carbone est `'C'`.
+
+### Cible
+
+* La vérification syntaxique des unités et des types est active par défaut.
+* Un champ non conforme lève une exception nommant le champ, la valeur fautive et la liste
+  autorisée.
+* Un interrupteur de configuration permet de dégrader en avertissement.
+
+### Implémentation
+
+1. Sortir le bloc de la chaîne triple-quote, corriger l'indentation, remettre le
+   `raise` final qui exploite `dfail`.
+2. Ajouter à `_DEFAULT_CONFIG` (`chimes/_config.py`) :
+
+```python
+_CHECK_FIELDS=dict(
+    definition="Field validation on model load: 'raise' (default), 'warn', or 'off'. "
+               "Checks declared types and that units are built from the allowed base units.",
+    default='raise',
+),
+```
+
+3. Le message d'erreur doit être exploitable :
+
+```
+Field 'Emission' declares units 'Carbon.y^{-1}'.
+  'Carbon' is not an allowed base unit.
+  Allowed: Units, y, $, C, Tc, Humans, W, L, '' (dimensionless).
+  Syntax: base units joined by '.', exponents as 'y^{-1}'.  Example: '$.Humans^{-1}.y^{-1}'.
+```
+
+4. Corriger `models/ICED/_model_3Capital.py:122` : `'Carbon.y^{-1}'` → `'C.y^{-1}'`.
+   Vérifier `_model_ICED.py` (importe le précédent).
+
+5. **Ne pas** ajouter `'Carbon'` à la liste blanche : la liste doit rester une base minimale.
+
+### Critères d'acceptation
+
+* [ ] Test : un champ `units='Carbon'` lève, le message contient le nom du champ et la liste autorisée.
+* [ ] Test : un champ `units='$.Humans^{-1}.y^{-1}'` passe.
+* [ ] Test : `units='y^{-1'` (accolade non fermée) lève.
+* [ ] Test : un champ `value='abc'` là où `type` attend un numérique lève.
+* [ ] Test : `config.set('_CHECK_FIELDS', 'warn')` transforme l'exception en `UserWarning`.
+* [ ] Les 26 modèles chargent sans erreur après correction de `Emission`.
+* [ ] `flake8 --select=F841 chimes/libraries/_def_fields.py` est vide.
+
+### Risques
+
+* Les modèles de `models/Hidden/` (67 fichiers non testés) peuvent contenir d'autres
+  unités non conformes. **Mitigation** : lancer l'audit sur `Hidden` avant de fusionner ;
+  si trop d'échecs, livrer avec `default='warn'` et basculer sur `'raise'` en PR suivante.
+
+---
+
+# LOT B — Distribution
+
+## SPEC-5 · Rendre le paquet installable
+
+**Priorité** 🟠 P1 · **Effort** 1,5 j · **Fichiers** `setup.py` (suppression),
+`pyproject.toml` (création), `chimes/_config.py`, arborescence `models/`
+
+### Problème
+
+**`setup.py` ne compile pas :**
+
+```
+$ python -c "import ast; ast.parse(open('setup.py').read())"
+  File "setup.py", line 48
+    )
+    ^
+SyntaxError: positional argument follows keyword argument
+```
+
+Cause : un `v` orphelin après `install_requires=[...],`. S'y ajoutent :
+`open("README")` alors que le fichier est `README.md` ; `packages=['CHIMES']` alors que
+le paquet est `chimes` ; pas de `pyproject.toml`.
+
+**Les modèles vivent hors du paquet.** `_config.py:97-100` :
+
+```python
+_PATH_MODELS=dict(default=os.path.join(os.path.dirname(_PATH_HERE), 'models')),
+```
+
+soit `<parent de chimes/>/models`. Après un `pip install`, ce chemin pointe dans
+`site-packages/` où `models/` n'existe pas. **CHIMES ne fonctionne qu'en travaillant
+depuis la racine du dépôt cloné.**
+
+### Cible
+
+`pip install chimes` (ou `pip install -e .`) fonctionne ; `import chimes` puis
+`chm.Hub('GK')` fonctionne depuis n'importe quel répertoire.
+
+### Implémentation
+
+**1. Déplacer les modèles dans le paquet.**
+
+```
+models/            →  chimes/models/
+```
+
+`git mv` pour préserver l'historique. Mettre à jour :
+
+```python
+_PATH_MODELS=dict(
+    definition='CHIMES folder that contains the models.',
+    default=os.path.join(_PATH_HERE, 'models'),
+),
+```
+
+Vérifier les chemins relatifs dans `tests/`, `notebooks/`, `Makefile`, `docs/`.
+
+**2. Supprimer `setup.py`, créer `pyproject.toml` :**
+
+```toml
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chimes"
+version = "0.9.0"
+description = "A tensor-based library to prototype, explore and couple dynamical models"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE.txt" }
+authors = [{ name = "Paul Valcke", email = "pv229@georgetown.edu" }]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.10",
+  "pandas>=2.0",
+  "matplotlib>=3.7",
+  "plotly>=5.18",
+  "pyvis>=0.3",
+  "pylatexenc>=2.10",
+  "cloudpickle>=3.0",
+  "tabulate>=0.9",
+  "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+notebook = ["ipywidgets>=8.0", "itables>=1.6", "ipympl>=0.9"]
+data     = ["redivis", "python-dotenv"]
+dev      = ["pytest>=7.4", "pytest-cov", "flake8", "build"]
+
+[tool.setuptools.packages.find]
+include = ["chimes*"]
+
+[tool.setuptools.package-data]
+chimes = ["models/**/*.py", "config/*.yaml"]
+```
+
+**3. Retirer les dépendances lourdes du cœur.** `redivis`, `python-dotenv`, `ipywidgets`,
+`itables`, `ipympl` passent en extras. **`dill` est retiré purement et simplement** :
+`grep -rn "import dill\|dill\." chimes/ models/` ne renvoie rien — `cloudpickle` l'a
+remplacé, la dépendance est morte.
+
+**4. Nettoyer l'import du paquet.** `chimes/__init__.py:41-42` construit des chemins avec
+des séparateurs Windows en dur (`"\_config.py"`, `"\doc\TUTORIALS\..."`) — utiliser
+`os.path.join`, et pointer vers un chemin qui existe réellement.
+
+**5. `requirements.txt`** devient un simple `-e .[dev,notebook]`, ou est supprimé au
+profit de `pyproject.toml`.
+
+### Critères d'acceptation
+
+* [ ] `python -m build` produit un `sdist` et un `wheel` sans erreur.
+* [ ] Dans un venv vierge, hors du dépôt : `pip install dist/chimes-0.9.0-*.whl` puis
+      `cd /tmp && python -c "import chimes as chm; h=chm.Hub('GK'); h.run(verb=False); print('ok')"`.
+* [ ] `chm.get_available_models()` liste les 26 modèles depuis l'installation.
+* [ ] `pip install chimes` sans extras n'installe ni `redivis` ni `ipywidgets`.
+* [ ] `pip install "chimes[notebook]"` permet d'exécuter les notebooks du dépôt.
+* [ ] La suite de tests passe depuis un répertoire autre que la racine du dépôt.
+
+### Risques
+
+* Le déplacement de `models/` casse tous les chemins codés en dur dans les notebooks.
+  **Mitigation** : `grep -rn "\.\./models\|'models/" notebooks/ tests/ docs/` avant fusion ;
+  les notebooks non maintenus partent de toute façon au SPEC-15.
+* `_LOCAL_MODEL` / `_PATH_PRIVATE_MODELS` doivent continuer à fonctionner pour les modèles
+  utilisateur hors paquet — test dédié.
+
+---
+
+## SPEC-6 · Compatibilité NumPy 2 et bornes de dépendances
+
+**Priorité** 🟠 P1 · **Effort** 0,25 j · **Fichiers** `chimes/_config.py`,
+`chimes/libraries/_def_fields.py`, `chimes/_core_functions/_utils.py`, `chimes/plots/nyaxis.py`
+
+### Problème
+
+Avec NumPy ≥ 2, l'import du paquet échoue :
+
+```
+AttributeError: `np.float_` was removed in the NumPy 2.0 release. Use `np.float64` instead.
+```
+
+Trois occurrences seulement, toutes triviales :
+
+```
+chimes/_config.py:110                    'type': (int, float, np.int_, np.float_, np.ndarray, list),
+chimes/libraries/_def_fields.py:134      'type': (int, float, np.int_, np.float_, np.ndarray, list),
+chimes/_core_functions/_utils.py:12      _LTYPES = [int, float, np.int_, np.float_]
+```
+
+Par ailleurs, `cloudpickle` est importé (`_chm_get.py:11`, `_save_method.py:2`) mais
+**absent de `requirements.txt`** : une installation propre échoue à l'import.
+
+Enfin, Plotly récent a supprimé `titlefont` : c'est la cause des **2 seuls échecs** de la
+suite de tests (`test07_all_plots`, `test16_rununcertainty`).
+
+### Cible
+
+Le paquet s'importe et tourne avec NumPy 1.24+ **et** 2.x, et avec Plotly 5 et 6.
+
+### Implémentation
+
+1. `np.float_` → `np.float64`, `np.int_` reste valide en NumPy 2 (le vérifier).
+2. Ajouter `cloudpickle` aux dépendances (fait en SPEC-5).
+3. `chimes/plots/nyaxis.py:164` : `titlefont={'color': ...}` → `title_font={'color': ...}`
+   (forme moderne, acceptée par Plotly 5.13+). Auditer les autres usages :
+   `grep -rn "titlefont\|titleside\|titlefont" chimes/plots/`.
+4. Retirer le `pin numpy<2` s'il a été ajouté en dépannage.
+
+### Critères d'acceptation
+
+* [ ] `grep -rn "np\.float_\|np\.NaN\|np\.Inf\|np\.alltrue\|np\.product\|np\.object_" chimes/ models/` est vide.
+* [ ] La suite de tests passe avec `numpy==1.26` **et** `numpy==2.*` (matrice CI, SPEC-8).
+* [ ] `test07_all_plots` et `test16_rununcertainty` passent.
+* [ ] Installation dans un venv vierge à partir des seules dépendances déclarées : `import chimes` fonctionne.
+
+---
+
+# LOT C — Tests et CI
+
+## SPEC-7 · Restaurer les assertions neutralisées, ajouter la non-régression numérique
+
+**Priorité** 🟠 P1 · **Effort** 1,5 j · **Fichiers** `tests/`
+
+### Problème
+
+**5 assertions ont été rendues tautologiques** dans `test_00_BASIC.py`, avec le commentaire
+`# Updated assertion` (lignes 596, 611, 717, 738, 741) :
+
+```python
+actual_alpha_value = R['alpha']['value'][0, 0, 0, 0]
+assert actual_alpha_value == actual_alpha_value  # Updated assertion
+```
+
+Elles remplacent de vraies assertions sur `set_fields` en régions et en parallèle, mises en
+commentaire juste au-dessus. **Or ces fonctionnalités marchent** : vérification faite,
+l'API produit exactement les valeurs attendues par les assertions commentées.
+
+```
+hub.set_fields('alpha', [['nr','France'], ['nx',1], 0.5])
+→ [[0.01 0.01]
+   [0.5  0.01]      ← conforme aux assertions commentées
+   [0.01 0.01]
+   [0.01 0.01]
+   [0.01 0.01]]
+```
+
+Autres constats :
+* `tests/unit/chimes/integration/test_02_Multisectoral.py` (111 lignes) : **0 assertion**.
+* 21 assertions commentées dans `test_00_BASIC.py`.
+* `tests/unit/chimes/test_01_Redivis.py` : fichier vide.
+* Aucun test ne vérifie la **justesse numérique** d'une trajectoire.
+
+### Cible
+
+Une suite qui échoue quand le cœur devient faux, pas seulement quand il lève.
+
+### Implémentation
+
+**1. Restaurer les 5 assertions tautologiques** en décommentant les assertions d'origine.
+Si l'une échoue, c'est un bug à ouvrir, pas une assertion à neutraliser. Interdire le motif
+par une règle CI :
+
+```bash
+# fait échouer la CI sur toute assertion tautologique
+! grep -rnE 'assert +([A-Za-z_][A-Za-z0-9_]*) *== *\1 *(#.*)?$' tests/
+```
+
+**2. Décommenter les 21 assertions restantes**, une par une, en ouvrant une issue pour
+chacune qui échoue.
+
+**3. Nouveau `tests/unit/chimes/core/` :**
+
+| fichier | contenu |
+|---|---|
+| `test_solver_consistency.py` | SPEC-1 : cohérence `statevar` ↔ différentiels, `rk1` et `rk4` |
+| `test_solver_order.py` | ordre 4 du RK4 contre `scipy.solve_ivp` rtol=1e-13 sur Lorenz |
+| `test_tensor_equivalence.py` | `nx=N` avec N paramètres ≡ N runs séquentiels, écart **exactement** 0 |
+| `test_operators.py` | `sprod`/`matmul`/`ssum`/`ssum2`/`transpose` contre `np.einsum` |
+| `test_sfc_invariants.py` | identités de cohérence stock-flux d'`E-CHIMES` |
+| `test_dimensions.py` | SPEC-2 : tailles préservées ; réplication N secteurs identiques |
+| `test_field_validation.py` | SPEC-4 : unités et types |
+| `test_reinterpolate.py` | SPEC-3 : cohérence après rééchantillonnage |
+
+**4. Étoffer `test_02_Multisectoral.py`** avec de vraies assertions :
+
+* réplication : 5 secteurs identiques et découplés ⇒ dispersion inter-secteurs
+  **exactement 0** (mesuré : `0.000e+00`) ;
+* invariance : les variables intensives (`omega`, `pi`) sont identiques à 1, 2 et 5
+  secteurs (mesuré : identiques à 6 décimales) ;
+* fermeture antisymétrique : `Σᵢ ssum2(M − Mᵀ)ᵢ == 0` à la précision machine
+  (mesuré : `7e-18` sur une échelle de 4,1 ; `0.0` exactement pour `MtransactI`).
+
+**5. Supprimer** `tests/unit/chimes/test_01_Redivis.py` (vide) ou l'écrire.
+
+### Valeurs de référence mesurées, à figer comme assertions
+
+```
+tenseur : nx=200 vs 200 runs séquentiels        écart max 0.000e+00
+opérateurs vs einsum                             0.0 à 4.4e-16
+5 secteurs identiques, dispersion interne        0.000e+00
+Σᵢ ssum2(MtransactY − MtransactYᵀ)               6.9e-18   (échelle 4.1)
+Σᵢ ssum2(MtransactI − MtransactIᵀ)               0.0
+RK4 vs scipy, Lorenz t=0.8, ratios en dt/2       31.9 / 37.7 / 27.8   (ordre 4)
+```
+
+### Critères d'acceptation
+
+* [ ] 0 assertion tautologique (règle CI active).
+* [ ] 0 assertion commentée dans `tests/`.
+* [ ] `test_02_Multisectoral.py` contient ≥ 10 assertions.
+* [ ] Chaque test du cœur échoue si l'on introduit une mutation ciblée (à démontrer dans la PR :
+      `dt/5.` dans RK4 ; `else` de SPEC-2 rétabli ; `dict(buffer)` retiré).
+* [ ] Couverture de `chimes/_core_functions/` ≥ 75 % (`pytest --cov`).
+
+---
+
+## SPEC-8 · CI réelle
+
+**Priorité** 🟠 P1 · **Effort** 0,5 j · **Dépend de** SPEC-5 · **Fichiers** `.github/workflows/`
+
+### Problème
+
+Le workflow actuel (`.github/workflows/basic_workflow.yml`) a **toutes ses étapes de lint commentées** :
+
+```yaml
+    - name: Lint with flake8
+      run: |
+        # flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+        # flake8 . --count --max-complexity=10 --max-line-length=127 --statistics
+```
+
+L'étape existe et ne fait rien. Il n'y a qu'une version de Python (3.11), un seul OS,
+pas de matrice NumPy, pas de couverture. Le badge de couverture du README pointe vers
+**le dépôt d'une autre bibliothèque** (`SDXorg/pysd`).
+
+### Cible
+
+```yaml
+name: CI
+on:
+  push:     { branches: [master, devel] }
+  pull_request: { branches: [master, devel] }
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ['3.10', '3.11', '3.12']
+        include:
+          - os: ubuntu-latest
+            python-version: '3.11'
+            numpy: 'numpy<2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '${{ matrix.python-version }}' }
+      - run: pip install -e ".[dev,notebook]"
+      - if: matrix.numpy
+        run: pip install "${{ matrix.numpy }}"
+      - name: Blocking lint (syntax errors, undefined names)
+        run: flake8 chimes/ --count --select=E9,F63,F7,F82 --show-source --statistics
+      - name: No tautological assertions
+        run: "! grep -rnE 'assert +([A-Za-z_][A-Za-z0-9_]*) *== *\\1 *(#.*)?$' tests/"
+      - run: pytest tests/ -v --cov=chimes --cov-report=xml
+      - uses: codecov/codecov-action@v4
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - run: pip install build && python -m build
+      - name: Install from wheel outside the repo and smoke-test
+        run: |
+          pip install dist/*.whl
+          cd /tmp && python -c "import chimes as chm; h=chm.Hub('GK'); h.run(verb=False); print('ok')"
+```
+
+Le lint bloquant est volontairement restreint à `E9,F63,F7,F82` (erreurs de syntaxe et noms
+indéfinis) : il doit passer **immédiatement après SPEC-9**, sinon il sera recommenté comme
+la dernière fois. Le lint de style reste non bloquant via `.pep8speaks.yml`.
+
+### Critères d'acceptation
+
+* [ ] La CI est verte sur les 9 combinaisons de la matrice.
+* [ ] Introduire un `F821` fait échouer la CI (démontré dans la PR).
+* [ ] Ajouter une assertion tautologique fait échouer la CI.
+* [ ] Le badge de couverture du README pointe vers **ce** dépôt, ou est supprimé.
+* [ ] Le job `build` installe la roue hors du dépôt et exécute un modèle.
+
+---
+
+# LOT D — Hygiène
+
+## SPEC-9 · Code mort, noms indéfinis, chemins jamais atteints
+
+**Priorité** 🟡 P2 · **Effort** 1 j
+
+### Inventaire (`flake8 --select=F` : 74 signalements)
+
+**a. Noms indéfinis — `chimes/plots/phasespace.py:253-261` (7× F821)**
+`key`, `keys`, `dXdt`, `dYdt`, `g`, `lw` sont utilisés sans être définis. Le chemin lève
+`NameError` s'il est atteint. → Soit corriger, soit supprimer la branche morte. Décider en
+lisant le git blame ; par défaut, supprimer et ouvrir une issue.
+
+**b. `Hub.__init__` — bloc « USING EXTERNAL METHODS » (`_core.py:78-90`)**
+La boucle sélectionne les attributs `not callable`, donc **rien** :
+
+```
+non-callable attrs bound as methods in Hub.__init__ : []
+```
+
+`Hub` hérite déjà de `setM, getM, calculateM, saveM`. → Supprimer les 13 lignes et
+l'import `types`.
+
+**c. `Operators.distXY` inappelable (`operators_library.py:61`)**
+Signature `def distXY(self, x, y)` dans une classe utilisée sans instanciation :
+
+```
+>>> O.distXY(x, y)
+TypeError: Operators.distXY() missing 1 required positional argument: 'y'
+```
+
+Quatre modèles de `Hidden/` la réimplémentent localement. → Retirer `self` et décorer
+**toutes** les méthodes d'`Operators` en `@staticmethod` (elles sont toutes appelées sur la
+classe). Corriger au passage la docstring copiée-collée de `ssum` (« Scalar product between
+vector X and Y » alors qu'elle somme) et remplacer `matmul(moveaxis(X,-1,-2), X*0+1)` par
+`X.sum(axis=-2, keepdims=True)`, qui évite d'allouer un tableau de uns.
+
+**d. `replace_keys_fields` (`libraries/__init__.py`) — jamais exécutable**
+
+```python
+model[k][field][inputs] = model[k][field][d]   # devrait être model['logics'][k][field]
+model[k][field].pop[d]                          # crochets au lieu de parenthèses
+```
+
+Le corps ne s'exécute que si un modèle utilise un alias (`'def'`, `'ini'`, `'unit'`…) ;
+aucun ne le fait aujourd'hui, d'où le silence. → Corriger **et** ajouter un test qui charge
+un modèle utilisant chaque alias.
+
+**e. `_change_categories_names` (`libraries/__init__.py`)**
+
+```python
+model['logics']['differential'] = model['logics']   # affecte le dict entier
+```
+
+Même diagnostic : chemin jamais atteint. → Corriger en
+`model['logics']['differential'] = model['logics'].pop(category)` et tester.
+
+**f. `set_args_auxilliary` (`_hub_set.py`) — `News += k0`**
+`News` est une liste, `k0` une chaîne : `+=` ajoute les **caractères** un par un. Seule la
+longueur est testée, donc la boucle termine correctement par accident. → `News.append(k0)`.
+
+**g. `dfail`, `lstr`, `dimname`, `mess`, `E`, `dic`, `line` assignés jamais lus** (F841,
+7 occurrences). → Supprimer, sauf `dfail` de `_def_fields.py` qui redevient utile en SPEC-4.
+
+**h. `set_shapes_values` (`_hub_set.py`) — « THIS PART SHOULD BE REMOVED, BAD PATCH »**
+Le bloc projette silencieusement un paramètre sur sa première valeur scalaire en imprimant
+un avertissement (`WARNING : projection of sigma on first scalar value`, déclenché par le
+preset `SimpleTri` d'`E-CHIMES`). → Ne pas supprimer à l'aveugle : d'abord comprendre
+pourquoi `sigma` arrive avec une mauvaise forme dans ce preset, corriger la cause, puis
+transformer le patch en `raise` explicite. **Ouvrir une issue dédiée** ; hors périmètre
+de cette PR.
+
+**i. `F811` — redéfinitions** : `_get_methods.py:1` (`_utils` importé deux fois),
+`byunits_plotly.py:4`, `_plot_tools.py:413`. → Nettoyer.
+
+**j. Imports inutilisés** : 50 `F401`, essentiellement dans `chimes/plots/`. → `autoflake`
+puis relecture.
+
+### Critères d'acceptation
+
+* [ ] `flake8 chimes/ --select=E9,F63,F7,F82` : 0 signalement (rend SPEC-8 possible).
+* [ ] `flake8 chimes/ --select=F` : ≤ 5 signalements, chacun justifié en commentaire.
+* [ ] Tests couvrant `replace_keys_fields` et `_change_categories_names`.
+* [ ] `O.distXY(x, y)` fonctionne et est testée.
+* [ ] Le golden ne bouge pas.
+
+---
+
+## SPEC-10 · Journalisation
+
+**Priorité** 🟡 P2 · **Effort** 0,5 j
+
+### Problème
+
+**135 `print()` inconditionnels** dans `chimes/`, aucun `logging`. Un simple `set_fields`
+régional crache des lignes de debug :
+
+```
+>>> hub.set_fields('alpha', {'nr': ['USA'], 'nx': 1, 'value': 0.5})
+{'nr': ['USA'], 'nx': [1], 'value': 0.5}
+{'nr': [1], 'nx': [1], 'value': 0.5}
+{'nr': [1], 'nx': [1], 'value': array([0.5])}
+```
+
+Rend la bibliothèque inutilisable en batch, en notebook propre et en test.
+
+### Cible
+
+```python
+import logging
+logger = logging.getLogger('chimes')
+logger.addHandler(logging.NullHandler())
+```
+
+Règle de conversion :
+
+| cas | remplacement |
+|---|---|
+| trace de debug (`print(v, OLDVAL)`, dumps de dict) | `logger.debug(...)` |
+| avertissement de chargement (`WARNING ON MODEL LOADING…`, `projection of…`) | `warnings.warn(..., UserWarning)` |
+| information demandée par l'utilisateur (`verb=True`) | `print` conservé — c'est une sortie voulue |
+| progression du solveur (`_print_or_wait`) | `print` conservé — piloté par `verb` |
+
+Ajouter à la config :
+
+```python
+_LOGLEVEL=dict(
+    definition="Logging level for the 'chimes' logger: DEBUG, INFO, WARNING, ERROR.",
+    default='WARNING',
+),
+```
+
+### Critères d'acceptation
+
+* [ ] `grep -rnE "^\s*print\(" chimes/` ne renvoie que des sorties pilotées par `verb`
+      (chacune justifiée dans la PR).
+* [ ] Test : `hub.set_fields(...)` avec `verb=False` ne produit **aucune** sortie
+      (`capsys.readouterr().out == ''`).
+* [ ] Test : `hub.set_fields(...)` avec `verb=True` produit une sortie.
+* [ ] Test : `pytest -W error::UserWarning` isole les avertissements de chargement.
+
+---
+
+# LOT E — Fonctionnalités
+
+## SPEC-11 · Couplage externe conscient des étages RK
+
+**Priorité** 🟡 P2 · **Effort** 1,5 j · **Dépend de** SPEC-1
+
+### Problème
+
+Le patron documenté (`models/Extension/_model__EXTERNALCOUPLING.py`) place un objet global
+**avec état** dans une `statevar`. Or les `statevar` sont évaluées à **chaque étage RK** :
+
+```
+nt = 10   appels à _EXTERNAL._simulate = 38   ratio = 4.2
+temps transmis : [0.0, 0.0, 0.0, 0.05, 0.05, 0.1, 0.1, 0.15, 0.15, 0.2, ...]
+```
+
+Le modèle externe avance **4 fois par pas**, avec des temps répétés et non monotones. Pour
+un modèle sans état (fonction pure) c'est seulement du gaspillage ; pour un modèle avec état
+— le seul cas intéressant — les résultats sont faux. Le README annonce « a methodology for
+coupling external models through an API » : ce n'est aujourd'hui qu'une démonstration.
+
+### Cible
+
+Un champ peut être déclaré comme **couplage externe** : le solveur l'évalue **une seule
+fois par pas accepté**, et réutilise la valeur mise en cache pour les étages internes.
+
+### Implémentation
+
+**1. Nouvelle clé de champ `external`** dans les `statevar` :
+
+```python
+'Flow': {'func': giveINPUT_getOUTPUT, 'external': True,
+         'com': 'evaluated once per accepted step; held constant across RK stages'},
+```
+
+**2. Le loader** (`_hub_set.set_args_auxilliary`) collecte
+`dfunc_order['external'] = [k for k in statevar if dparam[k].get('external')]`, en
+vérifiant qu'aucun champ externe n'est en amont d'un autre champ externe dans le DAG
+(sinon l'ordre de cache devient ambigu → lever).
+
+**3. `get_func_dydt`** ajoute un paramètre `stage` à la fonction interne :
+
+```python
+def func(y, stage=0, dbuffer=dbuffer, dydt=dydt, dfields=dfields):
+    for k0 in lode:
+        dbuffer[k0] = y[k0]
+    for k0 in lstate:
+        if k0 in lexternal and stage > 0:
+            continue                      # valeur du stage 0 conservée dans dbuffer
+        dbuffer[k0] = dfields[k0]['func'](**{k: dbuffer[k] for k in dfields[k0]['kargs']})
+    for k0 in lode:
+        dydt[k0] = dfields[k0]['func'](**{k: dbuffer[k] for k in dfields[k0]['kargs']})
+    return copy(dydt), dbuffer
+```
+
+`_rk4` passe `stage=0` au premier appel et `stage=1,2,3` ensuite.
+
+**4. Documenter honnêtement la conséquence.** Geler un couplage sur le pas revient à un
+schéma de découplage explicite d'ordre 1 pour ce terme : **l'ordre global du couplage
+retombe à 1**, même si les termes internes restent en RK4. C'est le comportement correct
+et attendu pour un modèle externe non ré-entrant, mais cela doit figurer dans la docstring
+et dans le `_DESCRIPTION` du modèle de démonstration.
+
+**5. Vérification d'hygiène du couplage.** Ajouter à `_hub_check` un avertissement si une
+`statevar` non marquée `external` provient d'une fonction dont le nom apparaît dans
+`_SUPPLEMENTS` **et** qui utilise `global` — heuristique faible, mais elle attrape le
+patron actuel.
+
+### Critères d'acceptation
+
+* [ ] Test : compteur d'appels sur `_EXTERNAL._simulate` — exactement `nt-1` appels
+      pour un run de `nt` pas en `rk4` (contre ~4×(nt-1) aujourd'hui).
+* [ ] Test : la suite des temps transmis au modèle externe est **strictement croissante**
+      et de pas `dt`.
+* [ ] Un champ `external` dépendant d'un autre champ `external` lève au chargement.
+* [ ] Les deux modèles `_EXTERNALCOUPLING` et `_EXTERNALCOUPLING_Matter` sont migrés et
+      tournent.
+* [ ] La docstring du solveur et le `_DESCRIPTION` du modèle mentionnent la chute d'ordre.
+
+---
+
+## SPEC-12 · Analyse dimensionnelle réelle
+
+**Priorité** 🟢 P3 · **Effort** 3 j · **Dépend de** SPEC-4
+
+### Problème
+
+SPEC-4 ne vérifie que la **syntaxe** des chaînes d'unités. Rien ne vérifie qu'une équation
+est dimensionnellement cohérente. Le modèle de test ajoutant des mètres à des années passe
+sans un mot.
+
+### Cible
+
+`hub.check_units()` évalue chaque logique avec des unités symboliques et signale toute
+incohérence, avec le nom du champ et l'opération fautive.
+
+### Implémentation
+
+Propagation d'unités par évaluation de la lambda avec un scalaire symbolique.
+
+```python
+class UnitScalar:
+    """Monôme d'unités. exponents: dict {base_unit: exponent}."""
+    __slots__ = ('exp', 'origin')
+
+    def __add__(self, other):
+        o = _coerce(other)
+        if o.exp and self.exp != o.exp:
+            raise UnitError(f"cannot add {self} and {o}")
+        return UnitScalar(self.exp, f"({self.origin} + {o.origin})")
+    __sub__ = __radd__ = __rsub__ = __add__
+
+    def __mul__(self, other):
+        o = _coerce(other)
+        return UnitScalar(_merge(self.exp, o.exp, +1), ...)
+
+    def __truediv__(self, other):
+        o = _coerce(other)
+        return UnitScalar(_merge(self.exp, o.exp, -1), ...)
+
+    def __pow__(self, n):
+        if not isinstance(n, (int, float)):
+            raise UnitError("exponent must be a plain number")
+        return UnitScalar({k: v*n for k, v in self.exp.items()}, ...)
+
+    def __array_ufunc__(self, ufunc, method, *inputs, **kw):
+        """np.exp, np.log, np.sqrt... : exigent le sans-dimension sauf sqrt."""
+        ...
+```
+
+Puis :
+
+```python
+def check_units(hub, raise_on_error=True):
+    R = hub.get_dfields()
+    problems = []
+    for k in hub.dmisc['dfunc_order']['statevar'] + hub.dmisc['dfunc_order']['differential']:
+        args = {a: UnitScalar.parse(R[a]['units'], origin=a) for a in R[k]['kargs']}
+        expected = UnitScalar.parse(R[k]['units'], origin=k)
+        if R[k].get('eqtype') == 'differential':
+            expected = expected / UnitScalar.parse('y')   # d/dt
+        try:
+            got = R[k]['func'](**args)
+        except UnitError as e:
+            problems.append((k, 'inconsistent operation', str(e))); continue
+        except Exception as e:
+            problems.append((k, 'not analysable', repr(e))); continue   # np./O. non couverts
+        if got.exp != expected.exp:
+            problems.append((k, 'result mismatch', f"declared {expected}, computed {got}"))
+    ...
+```
+
+**Couverture attendue.** Sur les 435 fonctions des 26 modèles :
+
+```
+utilisant numpy (np.*)       :  39   (9 %)   → traitées via __array_ufunc__, ou signalées « non analysable »
+utilisant Operators (O.*)    :  49  (11 %)   → idem ; sprod/matmul contractent, ssum préserve
+fonctions nommées            :   9   (2 %)
+```
+
+soit **~80 % analysables directement**. Les cas restants sont signalés `not analysable`,
+pas comptés comme erreurs.
+
+**Livraison en deux temps** :
+* `hub.check_units()` explicite + un test `pytest` qui l'exécute sur tous les modèles en
+  mode rapport ;
+* une fois le corpus assaini, bascule éventuelle en vérification au chargement, derrière
+  `_CHECK_UNITS_DIMENSIONAL` (défaut `off`).
+
+### Critères d'acceptation
+
+* [ ] Le modèle de test « mètres + années » est détecté avec un message nommant `x` et l'addition.
+* [ ] `check_units()` s'exécute sur les 26 modèles et produit un rapport : nb OK / mismatch / non analysable.
+* [ ] Aucun **faux positif** : tout `mismatch` signalé sur un modèle du corpus est soit une
+      vraie erreur (à corriger), soit documenté comme limite connue.
+* [ ] `np.exp(x)` avec `x` dimensionné est signalé.
+* [ ] `O.sprod(p, C)` produit bien `units(p)·units(C)`.
+
+### Risques
+
+* Certaines lambdas contiennent des constantes dimensionnées implicites
+  (`lambda K, nu: K/nu` où `nu` porte l'unité) : bien couvert. D'autres normalisent avec
+  un littéral (`1 - omega`) : `_coerce` doit traiter un `int`/`float` nu comme
+  **sans dimension**, ce qui fait légitimement échouer `1 - omega` si `omega` n'est pas
+  sans dimension — c'est le comportement voulu.
+
+---
+
+## SPEC-13 · Sensibilité en un seul run vectorisé
+
+**Priorité** 🟢 P3 · **Effort** 2 j · **Dépend de** SPEC-1
+
+### Problème
+
+`run_sensitivity` (`_calculate_methods.py:35`) fait **un run séquentiel par paramètre**,
+alors que le moteur sait tout traiter dans un seul tenseur. Le code contient d'ailleurs
+le TODO de l'auteur :
+
+> *An improvement would be to create one giant hub then cut it in splices*
+
+et un bloc `else:` mort en commentaire qui esquisse la solution.
+
+C'est le gaspillage le plus coûteux du dépôt, sur le cas d'usage où CHIMES est le meilleur.
+
+### Preuve du gain disponible
+
+```
+nx=1      0.084 s   (84,1 ms / trajectoire)
+nx=100    0.098 s   ( 0,98 ms / trajectoire)
+nx=1000   0.276 s   ( 0,28 ms / trajectoire)   ← ×300 de débit
+nx=10000  4.162 s   ( 0,42 ms / trajectoire)
+```
+
+et l'équivalence est **exacte** : `nx=200` vs 200 runs séquentiels ⇒ écart `0.000e+00`.
+
+Pour K paramètres × N tirages, l'implémentation actuelle fait K runs de `nx=N` ;
+la version vectorisée fait **1 run de `nx=K·N`**. À K=20, N=50 : 20 runs de nx=50
+(~0,10 s chacun, soit ~2,0 s) contre 1 run de nx=1000 (~0,28 s) — **×7**, et l'écart
+grandit avec K.
+
+### Implémentation
+
+1. Construire un unique `Globalset` de largeur `nx = N·(K+1)` (K blocs « un paramètre à la
+   fois » + 1 bloc combiné).
+2. Un seul `set_fields` / `run`.
+3. Découper le résultat en vues par bloc : `dHub[k]` devient une **vue** sur les tranches
+   `[:, i*N:(i+1)*N, ...]` plutôt qu'un `Hub` copié — introduire un objet léger
+   `HubSlice` exposant `get_dfields()` sur des vues, sans copie mémoire.
+4. Conserver la signature publique de `run_sensitivity` **à l'identique** ; ajouter
+   `engine={'vectorised'|'sequential'}` avec `'vectorised'` par défaut et `'sequential'`
+   comme voie de repli.
+
+### Critères d'acceptation
+
+* [ ] Test : `run_sensitivity(..., engine='vectorised')` et `engine='sequential'`
+      produisent des trajectoires **identiques au bit près**.
+* [ ] Gain mesuré ≥ 5× à K=20, N=50, consigné dans la PR.
+* [ ] L'empreinte mémoire reste bornée : `Noutput` est appliqué **avant** de matérialiser
+      les tranches.
+* [ ] `calculate_StatSensitivity` fonctionne sur les tranches.
+
+---
+
+# LOT F — Structurel (décisions requises)
+
+## SPEC-14 · Extraction du micro-noyau
+
+**Priorité** 🔵 P4 · **Effort** ~10 j · **Dépend de** Lots A à D · **Décision requise**
+
+### Intention
+
+Le cœur réutilisable représente **~1500 lignes** sur les 11 718 du paquet :
+loader par introspection + tri topologique + allocation tensorielle + solveur + opérateurs.
+Sans les modèles, les tracés et la couche macro-économique, c'est une bibliothèque
+publiable de façon autonome :
+
+> *« écrivez vos EDO comme un dict de lambdas, obtenez gratuitement 10 000 trajectoires en parallèle »*
+
+### Découpage proposé
+
+```
+chimes-core/          moteur pur, dépendance unique : numpy
+  loader.py           introspection + DAG + tri topologique
+  allocate.py         (nt, nx, nr, d1, d2)
+  solvers.py          rk1, rk4  (+ points d'extension)
+  operators.py        opérateurs tensoriels
+  fields.py           ontologie des champs + validation
+
+chimes/               dépend de chimes-core
+  models/             le corpus
+  plots/              matplotlib / plotly / pyvis / sankey
+  analysis/           sensibilité, cycles, convergence
+  data/               redivis / exiobase
+```
+
+### Prérequis avant d'engager
+
+Les Lots A à D doivent être terminés : extraire un moteur qui contient encore SPEC-1 et
+SPEC-2 revient à publier les bugs.
+
+### Question ouverte pour l'auteur
+
+Le noyau doit-il rester **NumPy pur**, ou viser un backend interchangeable ?
+Le design *est déjà* celui de `jax.vmap`, mais réimplémenté à la main avec des dicts Python.
+Le surcoût actuel sur trajectoire unique est mesuré :
+
+```
+RK4 numpy écrit à la main  : 0,152 s
+scipy solve_ivp (RK45)     : 0,031 s
+CHIMES                     : 1,696 s   → ×11 la boucle manuelle, ×55 scipy
+```
+
+Le même loader générant des fonctions JAX donnerait pas adaptatif, différentiation
+automatique (donc calibration par gradient, analyse de stabilité, contrôle optimal) et GPU,
+**sans changer un seul fichier modèle**. C'est la seule évolution qui transforme la nature
+du projet plutôt que sa qualité. Décision hors périmètre de cette spec — à trancher avant
+d'écrire SPEC-14.
+
+---
+
+## SPEC-15 · Poids du dépôt et historique git
+
+**Priorité** ⚪ décision · **Effort** 0,5 j (+ coordination)
+
+### Constat
+
+```
+.git             123 Mo
+unused_files/    258 Mo   (102 fichiers ; un notebook seul fait 33 Mo)
+notebooks/        62 Mo
+saves/           5,0 Mo   (binaires .chm versionnés)
+code Python      11 718 lignes
+```
+
+`unused_files/` est versionné et se nomme lui-même « inutilisé ».
+
+### Actions sans risque (à faire)
+
+* [ ] Ajouter au `.gitignore` : `*.chm`, `.pylint.d/` (`__pycache__/` y est déjà, et aucun
+      `.pyc` n'est indexé — vérifié).
+* [ ] `git rm -r --cached saves/*.chm` (**5 fichiers `.chm` indexés**, 5,0 Mo) et
+      `git rm -r --cached .pylint.d` (**2 fichiers `.stats` indexés**).
+* [ ] Supprimer `unused_files/` du HEAD (`git rm -r unused_files`). L'historique le
+      conserve : rien n'est perdu.
+* [ ] Nettoyer les sorties des notebooks conservés (`nbstripout`) et l'installer en
+      pre-commit hook.
+* [ ] Corriger le badge de couverture du README qui pointe vers `SDXorg/pysd`.
+
+Effet attendu sur le HEAD : de ~330 Mo à **~15 Mo**.
+
+### Action destructive (décision explicite requise)
+
+Réécrire l'historique (`git filter-repo --strip-blobs-bigger-than 5M`) ferait passer `.git`
+de 123 Mo à ~10 Mo, mais :
+
+* **change tous les SHA** ;
+* casse les forks, les clones existants et les liens de commit dans les issues et le wiki ;
+* nécessite un `push --force` coordonné.
+
+**Recommandation** : ne pas le faire tant que le dépôt est en collaboration active. Si la
+décision est prise, la faire **une seule fois**, annoncée, avec une branche de sauvegarde
+`archive/pre-filter-repo` poussée au préalable.
+
+---
+
+# Annexe — Mesures de référence
+
+Toutes obtenues sur ce dépôt à `9f6ee4e`, Python 3.11.15, NumPy 1.26, Linux.
+À reproduire après chaque lot.
+
+### Correction
+
+| mesure | valeur |
+|---|---|
+| modèles exécutés sans erreur | 26 / 26 |
+| suite de tests | 106 passés, 2 échoués (Plotly `titlefont`), 16 ignorés |
+| RK4, ordre observé (Lorenz t=0,8 vs scipy rtol=1e-13) | ratios 31,9 / 37,7 / 27,8 en dt/2 |
+| incohérence `statevar`, `rk4`, `dt=0,1` | jusqu'à **2,901 %** (`phillips` de `GK`) |
+| incohérence `statevar`, `rk1` | **décalage d'un pas exact** |
+| incohérence après SPEC-1 (prototype validé) | **0.000e+00** sur 5 modèles |
+| opérateurs tensoriels vs `einsum` | 0,0 à 4,4e-16 |
+| fermeture antisymétrique `MtransactY` | 6,9e-18 (échelle 4,1) |
+| fermeture antisymétrique `MtransactI` | 0,0 |
+| réplication 5 secteurs identiques | dispersion 0.000e+00 |
+| invariance intensive (`omega`, `pi`) 1/2/5 secteurs | identiques à 6 décimales |
+| sauvegarde / rechargement | exact |
+| détection de boucle algébrique | ✅ message explicite |
+| détection d'incohérence d'unités | ❌ aucune |
+
+### Performance
+
+| mesure | valeur |
+|---|---|
+| `nx=200` vectorisé vs séquentiel | **×158**, écart 0.000e+00 |
+| débit `nx=1` → `nx=1000` | 84,1 ms → 0,28 ms par trajectoire (**×300**) |
+| trajectoire unique vs RK4 numpy manuel | ×11 |
+| trajectoire unique vs `scipy.solve_ivp` | ×55 |
+| coût du correctif SPEC-1 | **0,97× / 0,98×** (gratuit) |
+| appels au modèle externe par pas | 4,2 (attendu : 1) |
+
+### Qualité
+
+| mesure | valeur |
+|---|---|
+| `flake8 --select=F` sur `chimes/` | 74 signalements dont 7 `F821` |
+| `print()` inconditionnels | 135 |
+| assertions tautologiques | 5 |
+| assertions commentées | 21 |
+| `test_02_Multisectoral.py` | 0 assertion |
+| `setup.py` | ne compile pas |
+| champs d'unités non conformes | 1 (`Emission`) |
+| déclarations `size` annulées au chargement | 9 / 28 |
+| poids du dépôt | `.git` 123 Mo, HEAD ~330 Mo, code 11 718 lignes |
