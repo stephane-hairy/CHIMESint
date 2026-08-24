@@ -40,7 +40,7 @@ Lot 0 (filet)  →  Lot A (correction)  →  Lot B (distribution)  →  Lot C (t
 | SPEC-4 | Vérification d'unités réactivée | 🟠 P1 | 0,5 j | — | ✅ fait |
 | SPEC-5 | Paquet installable (`pyproject`, modèles) | 🟠 P1 | 1,5 j | SPEC-8 | ✅ fait |
 | SPEC-6 | NumPy 2 + dépendances | 🟠 P1 | 0,25 j | — | ✅ fait |
-| SPEC-7 | Assertions restaurées + non-régression | 🟠 P1 | 1,5 j | — | |
+| SPEC-7 | Assertions restaurées + non-régression | 🟠 P1 | 1,5 j | — | ✅ fait |
 | SPEC-8 | CI réelle | 🟠 P1 | 0,5 j | SPEC-5 | |
 | SPEC-9 | Code mort et noms indéfinis | 🟡 P2 | 1 j | — | |
 | SPEC-10 | Logging au lieu de `print` | 🟡 P2 | 0,5 j | — | |
@@ -1260,12 +1260,157 @@ RK4 vs scipy, Lorenz t=0.8, ratios en dt/2       31.9 / 37.7 / 27.8   (ordre 4)
 
 ### Critères d'acceptation
 
-* [ ] 0 assertion tautologique (règle CI active).
-* [ ] 0 assertion commentée dans `tests/`.
-* [ ] `test_02_Multisectoral.py` contient ≥ 10 assertions.
-* [ ] Chaque test du cœur échoue si l'on introduit une mutation ciblée (à démontrer dans la PR :
-      `dt/5.` dans RK4 ; `else` de SPEC-2 rétabli ; `dict(buffer)` retiré).
-* [ ] Couverture de `chimes/_core_functions/` ≥ 75 % (`pytest --cov`).
+* [x] 0 assertion tautologique (verrouillé par un test, règle CI à câbler en SPEC-8).
+* [x] 0 assertion commentée dans `tests/`.
+* [x] `test_02_Multisectoral.py` contient 23 cas et ≥ 40 assertions.
+* [x] Chaque test du cœur échoue sous mutation ciblée — les trois mutations demandées ont été
+      passées, résultats en § Réalisation.
+* [x] Couverture de `chimes/_core_functions/` : **78 %** (`pytest --cov`).
+
+### Réalisation
+
+Six commits : restauration des assertions, correction des modèles, outillage golden,
+régénération, tests du cœur, réécriture du test multisectoriel.
+Suite : **311 passés / 16 ignorés** au départ, **486 passés / 16 ignorés** à l'arrivée.
+
+**Les 21 assertions étaient justes.** Chaque attente commentée a été rejouée contre l'API
+courante avant d'être remise : les 21 tiennent exactement telles qu'écrites, y compris le cas
+`noreset` où seule la tranche `(nx=1, nr='France')` de l'instant courant est réécrite. La
+constatation de la spec est confirmée : ce sont les assertions qui avaient été retirées, pas
+la fonctionnalité qui avait cessé de marcher.
+
+**Le garde-fou est un test, pas seulement une règle CI.** `test_assertion_hygiene.py` balaie
+`tests/` pour les deux motifs — tautologie et assertion commentée — et porte ses propres cas :
+un qui vérifie que le balayage voit bien l'arbre (un glob cassé signalerait zéro faute pour
+toujours), cinq qui vérifient que le motif attrape `x == x` sans attraper `x == x_ref`.
+La règle `grep` équivalente est câblée en CI par SPEC-8.
+
+**Mutations ciblées.** Suite complète relancée sous chacune des trois mutations demandées :
+
+| mutation | échecs | où |
+|---|---|---|
+| `dt/2.` → `dt/5.` dans `_rk4` | 61 | 59 golden, `test_solver_order::test_rk4_is_fourth_order`, 1 packaging |
+| `else` de SPEC-2 rétabli (tailles à 2 entrées écrasées) | 12 | 11 `libraries/test_field_sizes.py`, 1 packaging |
+| `dict(buffer)` retiré de `_rk4`/`_rk1` | 69 | 57 golden, 7 `test_solver_consistency.py`, 5 `test_sfc_invariants.py` |
+
+Le deuxième cas est le plus instructif : **aucun golden ne bouge**. La régression SPEC-2 reste
+invisible tant que `Nprod = 1`, exactement comme le disait sa section — sans le test dédié,
+la mutation passerait la CI. L'échec `packaging` n'est pas un signal indépendant : ce test
+relance pytest en sous-processus, il propage l'échec des autres.
+
+**Couverture de `chimes/_core_functions/` : 78 %.** Points faibles restants, à instruire en
+SPEC-9 : `_utils.py` 47 %, `__init__.py` 43 %, `_hub_check.py` 66 %, `_get_methods.py` 71 %.
+`_solvers.py` est à 100 %.
+
+**Écart avec le tableau des fichiers de la spec.** Le tableau demande huit fichiers dans
+`tests/unit/chimes/core/`. Deux existaient déjà sous un autre nom, et les créer aurait dupliqué
+des tests écrits aux lots précédents :
+
+| fichier demandé | état |
+|---|---|
+| `test_solver_consistency.py` | existant (SPEC-1) |
+| `test_solver_order.py` | existant (SPEC-1) |
+| `test_reinterpolate.py` | existant sous `test_reinterpolation.py` (SPEC-3) |
+| `test_dimensions.py` | couvert par `libraries/test_field_sizes.py`, 15 cas (SPEC-2) |
+| `test_field_validation.py` | couvert par `libraries/test_field_check.py`, 22 cas (SPEC-4) |
+| `test_tensor_equivalence.py` | **écrit**, 5 cas |
+| `test_operators.py` | **écrit**, 13 cas |
+| `test_sfc_invariants.py` | **écrit**, 45 cas |
+
+Deux fichiers non prévus par la spec se sont ajoutés, tous deux à cause d'un défaut trouvé en
+écrivant les autres : `core/test_set_fields.py` (7 cas) et
+`integration/test_presets.py` (71 cas).
+
+### Découvertes pendant l'implémentation
+
+**1. `test04` cachait huit échecs, pas trois.** La spec en annonçait trois (les cas
+multisectoriels d'`E-CHIMES0`). En passant réellement le preset au constructeur, 8 des 67 cas
+échouent. Les cinq autres tiennent au même aveuglement : `plot_preset()` n'était jamais
+exercé, donc personne n'avait vu que `CHI::default` trace `kappa` — un champ de `GK`, que
+`CHI` scinde en `kappaC`/`kappaI` — et que quatre modèles (`TUTORIAL`, `_CESprod`,
+`_EXTERNALCOUPLING`, `_EXTERNALCOUPLING_Matter`) embarquent le bloc `plots` d'`__TEMPLATE__`
+tel quel, catalogue de kwargs avec des chaînes vides là où un nom de champ est attendu.
+`__TEMPLATE__` a été corrigé à la source : c'est le fichier que chaque nouveau modèle copie.
+
+**2. `test13h` ne s'exécutait jamais.** Le garde `if 'alpha' in chm.get_available_fields()`
+teste l'appartenance sur un `DataFrame`, donc sur ses **colonnes** (`definition`, `group`,
+`value`, `units`, `In model`) et non sur son index. La condition est structurellement fausse :
+le test se `skip` à chaque exécution depuis qu'il a été écrit. Corrigé en `.index`, et le
+test passe. Enseignement : un `pytest.skip` conditionnel est une assertion neutralisée qui ne
+dit pas son nom — il n'apparaît pas dans le décompte des échecs.
+
+**3. `set_fields` refusait `list(np.linspace(...))`.** Le test d'équivalence tensorielle a
+buté dessus : `type(vv) in [float, int]` est un test d'identité, faux pour `np.float64` bien
+que `np.float64` hérite de `float` ; la branche de repli comparait ensuite une forme `(8,)`
+à la forme sectorielle `(1,1)` ; et `Ok = True` s'exécutait quand même, court-circuitant
+l'interpréteur profond prévu pour ce cas. `newvalue[kk]` restait non affecté et l'appelant
+échouait quinze lignes plus loin sur `KeyError: 'alpha'` — un message qui désigne le champ
+comme inexistant. Corrigé avec `isinstance`, `bool` exclu, et `Ok` posé à l'endroit de
+l'affectation.
+
+**4. `E-CHIMES::Goodwin` ne vérifie pas `Σ D + Dh == 0`, et c'est normal.** L'identité
+évidente tient sur `SimpleTri` (résidu 2,9e-10 pour des dettes de 9,1e5) et tombe entièrement
+sur `Goodwin` (écart = tout le stock). Ce n'est pas une incohérence du modèle mais une
+condition initiale : l'identité algébrique, vraie quel que soit le point de départ, est
+
+```
+Σᵢ dotDᵢ + dotDh == r (Σᵢ Dᵢ + Dh) − Σᵢ Shareholdingᵢ
+```
+
+Elle tient sur les cinq presets, résidu 0 à 2,0e-16 de l'échelle des flux. C'est elle qui est
+testée. Formuler la version naïve aurait donné un test rouge sur un modèle correct.
+
+**5. Trois suppléments d'`E-CHIMES` promettaient une figure et n'en rendaient aucune.**
+`PiRepartition`, `PhysicalFluxes` et `MonetaryFluxes` prennent `returnFig=True` par défaut,
+le transmettent à `repartition`, et jettent le résultat. Ils renvoient une figure par secteur
+maintenant. Le test multisectoriel d'origine appelait les trois et affectait le résultat à
+une variable jamais lue — d'où l'invisibilité.
+
+**6. `cycles_characteristics` casse sur un modèle non oscillant.** Le tracé lit
+`cycles_bykey[type1][i][j]` à l'indice de `period_indexes[i][j]` ; sur une trajectoire
+monotone les deux listes n'ont pas la même longueur et l'accès lève `IndexError` — d'où un
+échec d'`_EXTERNALCOUPLING` à 10 pas de temps et pas à 5. Le tracé a été retiré des quatre
+presets dérivés du template, qui n'ont aucun cycle à caractériser. **Le désaccord de longueur
+dans `calculate_Cycles` reste à corriger : proposé pour SPEC-9.**
+
+**7. `_EXTERNALCOUPLING_Matter` produit un champ entièrement NaN.** `E` vient de la classe
+`MATTER_API`, un simulateur factice dont toutes les branches font `return` sans valeur. Le
+champ est NaN sur toute la trajectoire et matplotlib refuse les limites d'axe. Le preset ne
+trace plus que `GDP` et le dit dans son `com`. Le golden enregistre `n_nonfinite` par champ,
+donc la situation est tracée ; rien n'en avertit l'utilisateur au chargement. **Un contrôle
+« aucun champ n'est intégralement non fini à la fin d'un run » relève de SPEC-9.**
+
+**8. `generate_golden.py --only` effaçait ce qu'il ne rejouait pas.** L'option documentée
+comme le moyen de rafraîchir un modèle réduisait `golden.json` à ce seul modèle : le chemin
+le plus court vers une régénération minimale était aussi celui qui désarmait le filet. Corrigé
+par une fusion avec la référence existante, avec ses tests.
+
+**9. Le fichier golden est sensible à l'environnement au niveau 1e-10.** Une régénération
+complète dans ce conteneur (numpy 2.4.6) déplace le dernier chiffre de 5 cas sur 64
+(`GK::debtcrisis`, `Aizawa_Attractor`, `Attractor1D`) — sous la tolérance de `compare()`, donc
+invisible aux tests, mais le JSON change. `--check-determinism` est stable dans un
+environnement donné : la dérive vient du numpy utilisé, pas d'un aléa. Conséquence pratique :
+**régénérer avec `--only` sur le modèle concerné**, jamais en bloc, sinon chaque contributeur
+ré-écrit la référence des modèles chaotiques.
+
+**10. `test_known_failures_still_fail` est désormais paramétré sur un ensemble vide** et
+pytest le compte comme un `skip` — d'où 16 ignorés et non 15. C'est fidèle : il n'y a plus
+d'échec connu enregistré.
+
+**11. 15 des 16 tests ignorés sont des classes-souches.** `plots/test_filter.py` et
+`plots/test_plot.py` portent `@pytest.mark.skip()` sur deux classes dont toutes les méthodes
+sont `pass`. Ce ne sont pas des tests neutralisés mais des tests jamais écrits
+(`TestSectorFilter`, `TestCalculateIndicesPlot`). **Les écrire ou les supprimer relève de
+SPEC-9.**
+
+**12. `redivis` est un extra sans consommateur.** `pyproject.toml` déclare
+`data = ["redivis", "python-dotenv"]` et aucun fichier du paquet n'importe l'un ou l'autre.
+`tests/unit/chimes/test_01_Redivis.py` était vide : il n'y avait rien à y tester, le fichier
+est supprimé. **Statut de l'extra à trancher en SPEC-9.**
+
+**13. `set_fields` affiche trois lignes de diagnostic à chaque appel**, même avec
+`verb=False` (`{'nr': ['France'], 'value': 0.5}` et deux variantes). Cela pollue toute sortie
+de test. Relève de **SPEC-10**.
 
 ---
 
