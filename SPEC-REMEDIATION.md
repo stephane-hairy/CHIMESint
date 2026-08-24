@@ -31,9 +31,9 @@ Lot 0 (filet)  →  Lot A (correction)  →  Lot B (distribution)  →  Lot C (t
 
 ### Tableau de bord
 
-| ID | Titre | Priorité | Effort | Bloque |
-|---|---|---|---|---|
-| SPEC-0 | Filet de sécurité golden-master | 🔴 P0 | 1 j | tout |
+| ID | Titre | Priorité | Effort | Bloque | État |
+|---|---|---|---|---|---|
+| SPEC-0 | Filet de sécurité golden-master | 🔴 P0 | 1 j | tout | ✅ fait |
 | SPEC-1 | Variables d'état incohérentes (solveur) | 🔴 P0 | 0,5 j | — |
 | SPEC-2 | Tailles de champs écrasées au chargement | 🔴 P0 | 0,5 j | — |
 | SPEC-3 | `reinterpolate_dfields` corrompt le hub | 🔴 P0 | 0,25 j | — |
@@ -771,6 +771,33 @@ hub.set_fields('alpha', [['nr','France'], ['nx',1], 0.5])
    [0.01 0.01]]
 ```
 
+**`test04_run_all_models_all_preset_return` n'exerce aucun preset.** La boucle les
+énumère mais ne les transmet jamais au constructeur (`test_00_BASIC.py:194-203`) :
+
+```python
+for preset in [None] + modelist[model].get('Preset', []):
+    hub = chm.Hub(model, verb=False)      # ← `preset` n'est jamais passé
+    hub.run(NstepsInput=5)
+    if preset is not None:
+        F, desc = hub.plot_preset(returnFig=True)
+```
+
+Le hub est reconstruit sans preset à chaque tour ; `plot_preset()` lit alors
+`self.dmodel['preset'] is None` et ne fait rien. Le test le plus large de la suite ne teste
+donc qu'une seule configuration par modèle.
+
+**Conséquence mesurée** : en chargeant réellement les presets (Lot 0), **3 cas échouent**
+et n'avaient jamais été vus :
+
+```
+E-CHIMES0::2Goodwin    Exception: problem on object sizes for 'ibasket'
+E-CHIMES0::5Goodwin      basket (1,1,5,1) vs inflation (1,1,1,1)
+E-CHIMES0::SimpleTri     matmul: core dimension mismatch (5 != 1)
+```
+
+`inflation` est déclaré scalaire alors que `basket` est vectoriel, donc
+`O.sprod(inflation, basket)` casse dès `Nprod > 1`. À traiter avec SPEC-2.
+
 Autres constats :
 * `tests/unit/chimes/integration/test_02_Multisectoral.py` (111 lignes) : **0 assertion**.
 * 21 assertions commentées dans `test_00_BASIC.py`.
@@ -782,6 +809,9 @@ Autres constats :
 Une suite qui échoue quand le cœur devient faux, pas seulement quand il lève.
 
 ### Implémentation
+
+**0. Corriger `test04`** : passer `preset=preset` au constructeur, et traiter les 3 échecs
+révélés (voir SPEC-2). Sans cela, la couverture annoncée « all models all presets » est fausse.
 
 **1. Restaurer les 5 assertions tautologiques** en décommentant les assertions d'origine.
 Si l'une échoue, c'est un bug à ouvrir, pas une assertion à neutraliser. Interdire le motif
