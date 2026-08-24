@@ -118,7 +118,7 @@ _DEFAULT_CONFIG = dict(
         default={
             'value': {  # Initial values
                 'default': None,
-                'type': (int, float, np.int_, np.float_, np.ndarray, list),
+                'type': (int, float, np.int_, np.float64, np.ndarray, list),
                 'allowed': None,
             },
             'definition': {  # Description of the field

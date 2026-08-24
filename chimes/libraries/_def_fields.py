@@ -133,7 +133,7 @@ for k0, v0 in __LKLIB[0].items():
 __DEFAULTFIELDS = {
     'value': {
         'default': None,
-        'type': (int, float, np.int_, np.float_, np.ndarray, list),
+        'type': (int, float, np.int_, np.float64, np.ndarray, list),
         'allowed': None,
     },
     'definition': {

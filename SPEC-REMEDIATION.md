@@ -39,7 +39,7 @@ Lot 0 (filet)  →  Lot A (correction)  →  Lot B (distribution)  →  Lot C (t
 | SPEC-3 | `reinterpolate_dfields` corrompt le hub | 🔴 P0 | 0,25 j | — | ✅ fait |
 | SPEC-4 | Vérification d'unités réactivée | 🟠 P1 | 0,5 j | — | ✅ fait |
 | SPEC-5 | Paquet installable (`pyproject`, modèles) | 🟠 P1 | 1,5 j | SPEC-8 | ✅ fait |
-| SPEC-6 | NumPy 2 + dépendances | 🟠 P1 | 0,25 j | — | |
+| SPEC-6 | NumPy 2 + dépendances | 🟠 P1 | 0,25 j | — | ✅ fait |
 | SPEC-7 | Assertions restaurées + non-régression | 🟠 P1 | 1,5 j | — | |
 | SPEC-8 | CI réelle | 🟠 P1 | 0,5 j | SPEC-5 | |
 | SPEC-9 | Code mort et noms indéfinis | 🟡 P2 | 1 j | — | |
@@ -1089,10 +1089,54 @@ Le paquet s'importe et tourne avec NumPy 1.24+ **et** 2.x, et avec Plotly 5 et 6
 
 ### Critères d'acceptation
 
-* [ ] `grep -rn "np\.float_\|np\.NaN\|np\.Inf\|np\.alltrue\|np\.product\|np\.object_" chimes/ models/` est vide.
-* [ ] La suite de tests passe avec `numpy==1.26` **et** `numpy==2.*` (matrice CI, SPEC-8).
-* [ ] `test07_all_plots` et `test16_rununcertainty` passent.
-* [ ] Installation dans un venv vierge à partir des seules dépendances déclarées : `import chimes` fonctionne.
+* [x] `grep -rn "np\.float_\|np\.NaN\|np\.Inf\|np\.alltrue\|np\.product\|np\.object_" chimes/ models/` est vide.
+* [x] La suite de tests passe avec `numpy==1.26` **et** `numpy==2.*` (matrice CI, SPEC-8).
+* [x] `test07_all_plots` et `test16_rununcertainty` passent.
+* [x] Installation dans un venv vierge à partir des seules dépendances déclarées : `import chimes` fonctionne.
+
+### Réalisation
+
+Tests : `tests/unit/chimes/test_dependency_compat.py` (43 cas).
+Sans les correctifs 3 échouent, avec les correctifs 43 passent.
+
+Correctifs, tous mécaniques :
+`np.float_` → `np.float64` aux 3 emplacements annoncés ; `titlefont=` → `title_font=`
+dans `chimes/plots/nyaxis.py` — **5 occurrences, pas une** (`yaxis` à `yaxis5`), la spec
+n'en citait qu'une. `np.int_` est bien toujours valide en NumPy 2, vérifié à l'exécution.
+Aucun `pin numpy<2` n'existait dans le dépôt : c'était une consigne d'environnement.
+`cloudpickle` avait déjà été déclaré en SPEC-5 ; un test l'empêche de disparaître à nouveau.
+
+**Résultat mesuré — la suite est entièrement verte pour la première fois :**
+
+| NumPy | résultat |
+|---|---|
+| 1.26.4 | **311 passés**, 16 ignorés, 0 échec |
+| 2.4.6 | **311 passés**, 16 ignorés, 0 échec |
+
+Les deux échecs historiques (`test07_all_plots`, `test16_rununcertainty`) tombent, comme
+prévu : la cause était bien `titlefont`, supprimé par Plotly 6 —
+`ValueError: Invalid property specified for object of type plotly.graph_objs.layout.YAxis`.
+
+**Le golden ne bouge pas entre NumPy 1.26 et NumPy 2.4** : 68/68 dans les deux
+configurations, à `rtol=1e-9`. C'était le risque non chiffré de cet item — un changement de
+version majeure de NumPy peut déplacer l'ordre des réductions et le BLAS sous-jacent. Ici,
+non : aucune régénération. Le filet de SPEC-0 devient de ce fait utilisable comme test de
+portabilité inter-versions, pas seulement inter-commits.
+
+### Découvertes pendant l'implémentation
+
+**1. Le test des alias supprimés couvre plus large que les six de la spec.** La liste
+vérifiée compte 17 alias retirés en NumPy 2.0 (`np.NaN`, `np.Inf`, `np.alltrue`,
+`np.sometrue`, `np.product`, `np.cumproduct`, `np.unicode_`, `np.string_`, `np.bool8`,
+`np.int0`, `np.round_`, `np.issubsctype`, `np.set_string_function`…), appliquée séparément
+au paquet **et** aux 93 fichiers modèles. Aucun autre n'était présent, mais le filet est
+posé pour les modèles à venir.
+
+**2. Le test de rendu est comportemental, pas seulement textuel.** Un `grep` sur
+`titlefont` ne prouve rien sur les autres propriétés que Plotly 6 pourrait refuser :
+`test_nyaxis_plot_renders` construit réellement la figure. C'est lui qui a permis de
+constater qu'une fois `title_font` corrigé, plus rien d'autre dans `nyaxis` ne heurte
+Plotly 6.
 
 ---
 
