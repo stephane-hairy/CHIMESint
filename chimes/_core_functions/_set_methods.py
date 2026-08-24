@@ -210,11 +210,18 @@ def _set_fields(self, noreset=False, verb=config.get_current('_VERB'), **kwargs)
             elif type(v) in [list]:
                 Ok = False
                 try:
-                    if np.prod([type(vv) in [float, int] for vv in v]):
+                    # `np.float64` is not `float` under an identity test, so a
+                    # list built from a numpy array used to match neither
+                    # branch. `Ok` is now set where the value is assigned, so
+                    # a list that matches nothing falls through to the deep
+                    # interpreter instead of leaving `newvalue[kk]` unset.
+                    if np.prod([isinstance(vv, (int, float, np.number))
+                                and not isinstance(vv, bool) for vv in v]):
                         newvalue[kk] = _change_line(self, kk, v)
+                        Ok = True
                     elif np.shape(v) == np.shape(self._dfields[kk]['value'][0, 0, :, :]):
                         newvalue[kk] = _change_line(self, kk, v)
-                    Ok = True
+                        Ok = True
                 except BaseException:
                     if verb:
                         print('issue on ', kk, v, 'strong interpreter used')
