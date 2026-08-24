@@ -151,3 +151,5 @@ chimes/loader/api.env
 
 # ignore Paul Netbooks
 # notebooks/Paul
+# Test artefact written by tests/unit/chimes/integration/test_00_BASIC.py
+saves/__localtest.chm

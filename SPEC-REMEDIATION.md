@@ -1448,8 +1448,13 @@ code Python      11 718 lignes
 
 * [ ] Ajouter au `.gitignore` : `*.chm`, `.pylint.d/` (`__pycache__/` y est déjà, et aucun
       `.pyc` n'est indexé — vérifié).
-* [ ] `git rm -r --cached saves/*.chm` (**5 fichiers `.chm` indexés**, 5,0 Mo) et
-      `git rm -r --cached .pylint.d` (**2 fichiers `.stats` indexés**).
+* [x] `saves/__localtest.chm` désindexé et ignoré : ce n'était pas une sauvegarde
+      d'exemple mais la **sortie d'un test** (`test_00_BASIC.py:464` l'écrit, la ligne
+      suivante le relit), qui salissait l'arbre de travail à chaque exécution de la suite.
+* [ ] `git rm -r --cached saves/*.chm` pour les **4 sauvegardes d'exemple restantes**
+      (5,0 Mo). À faire avec précaution : `get_available_saves()` les liste, vérifier
+      qu'aucun test ni notebook n'en dépend.
+* [ ] `git rm -r --cached .pylint.d` (**2 fichiers `.stats` indexés**).
 * [ ] Supprimer `unused_files/` du HEAD (`git rm -r unused_files`). L'historique le
       conserve : rien n'est perdu.
 * [ ] Nettoyer les sorties des notebooks conservés (`nbstripout`) et l'installer en
