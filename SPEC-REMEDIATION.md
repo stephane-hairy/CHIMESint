@@ -34,21 +34,21 @@ Lot 0 (filet)  →  Lot A (correction)  →  Lot B (distribution)  →  Lot C (t
 | ID | Titre | Priorité | Effort | Bloque | État |
 |---|---|---|---|---|---|
 | SPEC-0 | Filet de sécurité golden-master | 🔴 P0 | 1 j | tout | ✅ fait |
-| SPEC-1 | Variables d'état incohérentes (solveur) | 🔴 P0 | 0,5 j | — |
-| SPEC-2 | Tailles de champs écrasées au chargement | 🔴 P0 | 0,5 j | — |
-| SPEC-3 | `reinterpolate_dfields` corrompt le hub | 🔴 P0 | 0,25 j | — |
-| SPEC-4 | Vérification d'unités réactivée | 🟠 P1 | 0,5 j | — |
-| SPEC-5 | Paquet installable (`pyproject`, modèles) | 🟠 P1 | 1,5 j | SPEC-8 |
-| SPEC-6 | NumPy 2 + dépendances | 🟠 P1 | 0,25 j | — |
-| SPEC-7 | Assertions restaurées + non-régression | 🟠 P1 | 1,5 j | — |
-| SPEC-8 | CI réelle | 🟠 P1 | 0,5 j | SPEC-5 |
-| SPEC-9 | Code mort et noms indéfinis | 🟡 P2 | 1 j | — |
-| SPEC-10 | Logging au lieu de `print` | 🟡 P2 | 0,5 j | — |
-| SPEC-11 | Couplage externe conscient des étages RK | 🟡 P2 | 1,5 j | SPEC-1 |
-| SPEC-12 | Analyse dimensionnelle réelle | 🟢 P3 | 3 j | SPEC-4 |
-| SPEC-13 | Sensibilité en un seul run vectorisé | 🟢 P3 | 2 j | SPEC-1 |
-| SPEC-14 | Extraction du micro-noyau | 🔵 P4 | 10 j | Lots A-D |
-| SPEC-15 | Poids du dépôt / historique git | ⚪ décision | 0,5 j | — |
+| SPEC-1 | Variables d'état incohérentes (solveur) | 🔴 P0 | 0,5 j | — | ✅ fait |
+| SPEC-2 | Tailles de champs écrasées au chargement | 🔴 P0 | 0,5 j | — | |
+| SPEC-3 | `reinterpolate_dfields` corrompt le hub | 🔴 P0 | 0,25 j | — | |
+| SPEC-4 | Vérification d'unités réactivée | 🟠 P1 | 0,5 j | — | |
+| SPEC-5 | Paquet installable (`pyproject`, modèles) | 🟠 P1 | 1,5 j | SPEC-8 | |
+| SPEC-6 | NumPy 2 + dépendances | 🟠 P1 | 0,25 j | — | |
+| SPEC-7 | Assertions restaurées + non-régression | 🟠 P1 | 1,5 j | — | |
+| SPEC-8 | CI réelle | 🟠 P1 | 0,5 j | SPEC-5 | |
+| SPEC-9 | Code mort et noms indéfinis | 🟡 P2 | 1 j | — | |
+| SPEC-10 | Logging au lieu de `print` | 🟡 P2 | 0,5 j | — | |
+| SPEC-11 | Couplage externe conscient des étages RK | 🟡 P2 | 1,5 j | SPEC-1 | |
+| SPEC-12 | Analyse dimensionnelle réelle | 🟢 P3 | 3 j | SPEC-4 | |
+| SPEC-13 | Sensibilité en un seul run vectorisé | 🟢 P3 | 2 j | SPEC-1 | |
+| SPEC-14 | Extraction du micro-noyau | 🔵 P4 | 10 j | Lots A-D | |
+| SPEC-15 | Poids du dépôt / historique git | ⚪ décision | 0,5 j | — | |
 
 Total Lots 0+A+B+C : **~7,5 jours**. C'est le périmètre qui rend le dépôt utilisable et publiable.
 
@@ -280,6 +280,39 @@ Coût, hub construit une seule fois, seule l'intégration chronométrée :
 |---|---|---|---|
 | `E-CHIMES` / `SimpleTri`, nt=5000 | 6,519 s | 6,331 s | **0,97×** |
 | `GK`, nt=100000 | 37,183 s | 36,307 s | **0,98×** |
+
+### Impact mesuré sur le golden
+
+Après application, 47 des 64 cas de référence bougent. La ventilation confirme que la
+correction touche exactement ce qu'elle doit toucher :
+
+```
+champs différentiels modifiés : 0        ← l'intégration est intacte
+variables d'état modifiées     : 98
+cas affectés                   : 47 / 64
+```
+
+Pire dérive sur les modèles déterministes : `Phillips.std` de `E-CHIMES::SimpleBi`, 76 %.
+Vérification faite sur ce cas précis, les **nouvelles** valeurs coïncident avec la référence
+exacte (`ComputeStatevarEnd=True`) à `0.000e+00` : la dérive du golden *est* la correction.
+`SimpleBi` est un preset divergent (`Phillips` va de −0,1 à 7,9), d'où une variance très
+sensible.
+
+**Cas particulier — logiques qui tirent de l'aléatoire.** Trois modèles appellent
+`np.random` à l'intérieur d'une logique :
+
+```
+Agents_Vicsek   différentiel 'theta'
+stochastic      statevar     'noisamp'
+Attractor1D     différentiel 'a'
+```
+
+Une logique aléatoire est évaluée une fois par étage RK, avec un tirage différent à chaque
+fois. Changer l'étage dont on conserve l'instantané change donc le tirage enregistré : la
+dérive observée sur ces modèles (jusqu'à 1,9e+03 en relatif, sur des champs qui passent par
+zéro) est un **ré-étiquetage**, pas une correction. Ces modèles sont mal posés sous un
+schéma multi-étages — c'est la même cause racine que SPEC-11, et c'est le mécanisme
+« une évaluation par pas accepté » de SPEC-11 qui les résoudra. À traiter là-bas, pas ici.
 
 ### Critères d'acceptation
 
