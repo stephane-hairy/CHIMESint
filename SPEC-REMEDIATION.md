@@ -1393,6 +1393,13 @@ environnement donné : la dérive vient du numpy utilisé, pas d'un aléa. Cons�
 **régénérer avec `--only` sur le modèle concerné**, jamais en bloc, sinon chaque contributeur
 ré-écrit la référence des modèles chaotiques.
 
+> **Correctif apporté après coup — cette conclusion était incomplète et a coûté une CI rouge.**
+> Voir SPEC-8 § Découvertes 6. Préserver une valeur qu'aucun environnement vivant ne
+> reproduit n'est pas neutre : `Attractor1D::__default__` était à 2,0e-10 de la référence
+> dans ce conteneur (donc vert) et à 1,6e-9 sur tous les runners GitHub (donc rouge).
+> La bonne lecture est : `--only` limite la réécriture, mais un cas qui dérive doit être
+> *instruit*, pas seulement épargné.
+
 **10. `test_known_failures_still_fail` est désormais paramétré sur un ensemble vide** et
 pytest le compte comme un `skip` — d'où 16 ignorés et non 15. C'est fidèle : il n'y a plus
 d'échec connu enregistré.
@@ -1595,6 +1602,52 @@ neuf cellules.
 pas portable ; le job utilise `$RUNNER_TEMP`. Sans changement de répertoire, `import chimes`
 résoudrait vers le dépôt et le test ne prouverait rien — c'est le même piège que celui
 documenté en SPEC-5 § Découvertes 1.
+
+**6. Cinq cellules rouges au premier run, toutes sur `Attractor1D::__default__`, et le
+diagnostic évident était faux.** Écarts signalés : `a.last` 1,602e-09, `a.mean` 4,244e-09,
+`v.last` 5,449e-09 — **identiques au chiffre près** sur ubuntu et macOS, x86-64 et arm64,
+Python 3.10/3.11/3.12, NumPy 1.26 et 2.4. Des chiffres identiques sur deux architectures
+excluent le bruit machine : les cinq environnements sont d'accord entre eux, c'est la
+référence enregistrée qui est isolée.
+
+Première hypothèse, fausse : « modèle chaotique, tolérance trop serrée ». Une mesure
+d'amplification a été montée pour la vérifier — perturber d'un ULP la condition initiale du
+premier différentiel et regarder le déplacement relatif de l'empreinte :
+
+| cas | amplification 1-ULP |
+|---|---|
+| `Agents_Vicsek::LowSync` | 4,7e+02 |
+| `stochastic::10` | 1,8e+02 |
+| `DoublePendulum::default` | 1,1e+02 |
+| `Lorenz_Attractor::BeginEQ1` | 3,5e+01 |
+| `GK::debtcrisis` | 5,8e-11 |
+| les 52 autres | ≤ 1,8e-13 |
+
+**Le témoin nul a invalidé la moitié de ce tableau.** En perturbant de *zéro* — même valeur
+passée à `set_fields` — les modèles stochastiques bougent déjà de 6,4 / 4,8 / 148. Autrement
+dit : **`set_fields` casse la reproductibilité d'un run graine fixée**, même appelé avec la
+valeur qu'il y avait déjà. `np.random.seed(0); Hub(); run()` et
+`np.random.seed(0); Hub(); set_fields(valeur_identique); run()` divergent complètement.
+C'est un vrai défaut, indépendant de la CI, **à instruire en SPEC-13** (sensibilité en un
+seul run vectorisé, qui repose entièrement sur des tirages contrôlés). Une fois le témoin
+retranché, l'amplification réelle d'`Attractor1D` est **exactement 0,0** : le modèle
+n'amplifie rien.
+
+Diagnostic correct : `a = -dV(x) + T·normal() − damp·v` avec `T = 40`. La variable est
+dominée par le bruit et `v` l'intègre sur 1000 pas, donc l'arrondi par pas s'accumule en
+marche aléatoire au lieu de se compenser. **1e-9 est plus serré que ce que la double
+précision permet sur cet observable**, et la référence avait été enregistrée dans
+l'environnement de SPEC-0, que plus aucun environnement ne reproduit — y compris celui-ci,
+qui en est à 2,0e-10 et passait donc de justesse.
+
+Correctif : `RTOL_BY_CASE` dans `_fingerprint.py`, une tolérance par cas avec la mesure qui
+la justifie, `1e-7` pour ce cas (≈70× l'écart observé). Le défaut n'est pas régénéré : la
+valeur de ce conteneur ne serait pas plus canonique que l'ancienne. Sept cas de test
+encadrent la table — la valeur par défaut ne peut pas glisser, la table ne peut pas grossir
+au-delà de 3 entrées ni dépasser 1e-6, aucune entrée ne peut désigner un cas inexistant, et
+le cas relâché doit toujours signaler un écart de 1e-5. Vérifié en rejouant la mutation
+`dt/5.` : le cas reste rouge, 12 entrées de champ signalées, et le golden entier donne
+toujours 59 échecs — le filet n'a pas faibli.
 
 **5. Le nom du fichier de workflow change.** `basic_workflow.yml` → `ci.yml`, et les noms
 de jobs changent aussi (`build` → `lint`/`test`/`test-numpy1`/`build`). **Si des checks
@@ -1958,6 +2011,13 @@ pas comptés comme erreurs.
 ---
 
 ## SPEC-13 · Sensibilité en un seul run vectorisé
+
+> **Ajouté au périmètre** : `set_fields` casse la reproductibilité d'un run à graine fixée,
+> même appelé avec une valeur identique à celle déjà en place — deux runs `np.random.seed(0)`
+> encadrant un `set_fields` neutre divergent complètement sur les modèles qui tirent des
+> nombres aléatoires (`Attractor1D`, `stochastic`, `Agents_Vicsek`, `PDE-Diffusion`).
+> Mesuré en SPEC-8 § Découvertes 6. Une sensibilité vectorisée repose entièrement sur des
+> tirages contrôlés : c'est un prérequis de cet item.
 
 **Priorité** 🟢 P3 · **Effort** 2 j · **Dépend de** SPEC-1
 

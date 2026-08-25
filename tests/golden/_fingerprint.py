@@ -22,6 +22,39 @@ VALUE_KEYS = ('first', 'last', 'mean', 'std')
 
 SEED = 0
 
+# Relative tolerance used to compare a fingerprint entry.
+RTOL_DEFAULT = 1e-9
+
+# Cases that need a looser one, with the measurement that justifies it. An
+# entry here is a claim that double precision cannot pin the case tighter --
+# not that its numbers do not matter. Adding one without a measurement puts
+# the case beyond the reach of the safety net, so keep this table short and
+# say what was measured.
+RTOL_BY_CASE = {
+    # `a = -dV(x) + T*normal() - damp*v` with T = 40: the state variable is
+    # dominated by noise, and `v` integrates it over 1000 steps, so per-step
+    # rounding accumulates as a random walk rather than cancelling.
+    #
+    # Measured against the recorded reference, on `a.last`, `a.mean` and
+    # `v.last`: 2.0e-10 in the container the suite was developed in, 1.6e-9
+    # to 5.4e-9 on every GitHub runner -- ubuntu and macOS, x86-64 and arm64,
+    # Python 3.10/3.11/3.12, NumPy 1.26 and 2.4, all five agreeing with each
+    # other to the digit. So the spread is environmental, not chaotic: the
+    # one-ULP amplification of this case, measured by perturbing the initial
+    # condition of `v` by `np.nextafter`, is exactly 0.0 -- the dynamics do
+    # not amplify anything, the sum simply cannot be reproduced to 1e-9.
+    #
+    # 1e-7 leaves ~70x margin over the observed spread while staying orders
+    # of magnitude below any real change in the maths: the RK4 half-step
+    # mutation moves this case by O(1).
+    'Attractor1D::__default__': 1e-7,
+}
+
+
+def rtol_for(case_id):
+    """Relative tolerance for one case."""
+    return RTOL_BY_CASE.get(case_id, RTOL_DEFAULT)
+
 
 def _round(x):
     """Round to NDIGITS decimals, turning non-finite values into a JSON-safe marker."""
@@ -78,7 +111,7 @@ def case_id(model, preset):
     return f'{model}::{preset}' if preset else f'{model}::__default__'
 
 
-def compare(expected, got, model_is_deterministic=True):
+def compare(expected, got, model_is_deterministic=True, rtol=RTOL_DEFAULT):
     """Return a list of human-readable differences between two fingerprints."""
     diffs = []
     for key in sorted(set(expected) | set(got)):
@@ -95,13 +128,13 @@ def compare(expected, got, model_is_deterministic=True):
         if not model_is_deterministic:
             continue
         for entry in VALUE_KEYS:
-            d = _describe(exp[entry], obs[entry])
+            d = _describe(exp[entry], obs[entry], rtol=rtol)
             if d:
                 diffs.append(f'    {key}.{entry}: {d}')
     return diffs
 
 
-def _describe(exp, obs):
+def _describe(exp, obs, rtol=RTOL_DEFAULT):
     """Describe the gap between two fingerprint entries, or '' when they agree."""
     if exp is None and obs is None:
         return ''
@@ -112,7 +145,7 @@ def _describe(exp, obs):
     if e.shape != o.shape:
         return f'shape {e.shape} -> {o.shape}'
     if np.array_equal(np.isnan(e), np.isnan(o)) and np.allclose(
-            e[~np.isnan(e)], o[~np.isnan(o)], rtol=1e-9, atol=0.0):
+            e[~np.isnan(e)], o[~np.isnan(o)], rtol=rtol, atol=0.0):
         return ''
     with np.errstate(all='ignore'):
         rel = np.nanmax(np.abs(o - e) / np.where(np.abs(e) > 0, np.abs(e), 1.0))

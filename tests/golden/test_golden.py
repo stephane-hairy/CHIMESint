@@ -57,9 +57,12 @@ def test_trajectories_unchanged(case_id, golden):
     model, preset = _split(case_id)
     got = fp.run_case(model, preset)
     deterministic = model not in set(golden.get('nondeterministic', []))
-    diffs = fp.compare(golden['cases'][case_id], got, model_is_deterministic=deterministic)
+    rtol = fp.rtol_for(case_id)
+    diffs = fp.compare(golden['cases'][case_id], got,
+                       model_is_deterministic=deterministic, rtol=rtol)
     assert not diffs, (
-        f'\ngolden drift on {case_id} ({len(diffs)} field entries changed):\n'
+        f'\ngolden drift on {case_id} at rtol={rtol:g} '
+        f'({len(diffs)} field entries changed):\n'
         + '\n'.join(diffs[:40])
         + ('\n    ...' if len(diffs) > 40 else '')
         + '\n\nIf this change is intended, explain each entry in the pull request, '
