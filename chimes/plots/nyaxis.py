@@ -168,14 +168,14 @@ def nyaxis(
 
         xaxis_title=R[x]['symbol'][:-1]+' ('+R[x]['units']+')$',
         yaxis=dict(
-            titlefont=dict(color=_plotly_colors[0]),
+            title_font=dict(color=_plotly_colors[0]),
             tickfont=dict(color=_plotly_colors[0]),
             type=log[0],
             ticks='outside',
             tickmode="sync",
         ),
         yaxis2=dict(
-            titlefont=dict(color=_plotly_colors[1]),
+            title_font=dict(color=_plotly_colors[1]),
             tickfont=dict(color=_plotly_colors[1]),
             type=log[1],
             anchor="free",
@@ -186,7 +186,7 @@ def nyaxis(
             tickmode="sync",
         ),
         yaxis3=dict(
-            titlefont=dict(color=_plotly_colors[2]),
+            title_font=dict(color=_plotly_colors[2]),
             tickfont=dict(color=_plotly_colors[2]),
             type=log[2],
             anchor="free",
@@ -197,7 +197,7 @@ def nyaxis(
             tickmode="sync",
         ),
         yaxis4=dict(
-            titlefont=dict(color=_plotly_colors[3]),
+            title_font=dict(color=_plotly_colors[3]),
             tickfont=dict(color=_plotly_colors[3]),
             type=log[3],
             anchor="free",
@@ -208,7 +208,7 @@ def nyaxis(
             tickmode="sync",
         ),
         yaxis5=dict(
-            titlefont=dict(color=_plotly_colors[4]),
+            title_font=dict(color=_plotly_colors[4]),
             tickfont=dict(color=_plotly_colors[4]),
             type=log[4],
             anchor="free",

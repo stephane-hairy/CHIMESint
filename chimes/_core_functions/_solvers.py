@@ -95,10 +95,20 @@ def solve(
         for k0 in lode:
             dfields[k0]['value'][ii, ...] = y[k0]
 
-        # Store state variables if not computing at the end
+        # Store state variables if not computing at the end.
+        # `state` was evaluated at the value of y *before* this step, so it belongs
+        # to index ii-1. Storing it at ii would mix a state variable read at one
+        # instant with the differential variables of the next one.
         if not ComputeStatevarEnd:
             for k0 in lstate:
-                dfields[k0]['value'][ii, ...] = state[k0]
+                dfields[k0]['value'][ii - 1, ...] = state[k0]
+
+    # One extra evaluation, outside the loop, to close the last index: the loop
+    # only ever stores state variables one index behind the differential ones.
+    if not ComputeStatevarEnd and stepend > stepini + 1:
+        _, buffer = dydt_func(y)
+        for k0 in lstate:
+            dfields[k0]['value'][stepend - 1, ...] = buffer[k0]
 
     # Print or wait if verbosity is greater than 0
     # if dverb['verb']:
@@ -199,6 +209,16 @@ def _rk4(dydt_func=None, dt=None, y=None):
         - y = array of all variables (all ode)
         - dt = fixed time step
 
+    Returns
+    -------
+    yend : dict
+        The accepted step, y(t+dt).
+    state : dict
+        The state variables evaluated at `y`, i.e. at the *start* of the step.
+        `dydt_func` hands back its working buffer by reference and the later
+        stages rebind its entries, so the buffer has to be snapshotted here.
+        `solve` stores this snapshot at the index `y` belongs to.
+
     Author
     ------
     Paul Valcke
@@ -207,7 +227,8 @@ def _rk4(dydt_func=None, dt=None, y=None):
     ----
     2022
     """
-    dy1_on_dt, state = dydt_func(y)
+    dy1_on_dt, buffer = dydt_func(y)
+    state = dict(buffer)
     dy2_on_dt, _ = dydt_func({k: y[k] + dy1_on_dt[k] * dt / 2. for k in y.keys()})
     dy3_on_dt, _ = dydt_func({k: y[k] + dy2_on_dt[k] * dt / 2. for k in y.keys()})
     dy4_on_dt, _ = dydt_func({k: y[k] + dy3_on_dt[k] * dt / 1. for k in y.keys()})
@@ -216,5 +237,7 @@ def _rk4(dydt_func=None, dt=None, y=None):
 
 
 def _rk1(dydt_func=None, dt=None, y=None):
-    dy1_on_dt, state = dydt_func(y)
+    """Explicit Euler. Same contract as `_rk4`: `state` is evaluated at `y`."""
+    dy1_on_dt, buffer = dydt_func(y)
+    state = dict(buffer)
     return {k: y[k] + dy1_on_dt[k] * dt for k in y.keys()}, state

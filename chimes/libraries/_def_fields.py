@@ -25,6 +25,8 @@ This file contains :
     __DOTHECHECK Flag to check or not the dictionnary
     __FILLDEFAULTVALUES Flag to fill the defaultfields
 """
+import warnings
+
 import numpy as np
 from .._config import config
 
@@ -131,7 +133,7 @@ for k0, v0 in __LKLIB[0].items():
 __DEFAULTFIELDS = {
     'value': {
         'default': None,
-        'type': (int, float, np.int_, np.float_, np.ndarray, list),
+        'type': (int, float, np.int_, np.float64, np.ndarray, list),
         'allowed': None,
     },
     'definition': {
@@ -196,9 +198,11 @@ def _complete_DFIELDS(
     """ Complete dfields from default"""
 
     # --------------------
-    # Make sure the default is allowed
+    # Make sure the default is allowed.
+    # Guarded: this function runs once per model load, and an unguarded append
+    # grew `allowed` without bound.
     for k0, v0 in default_fields.items():
-        if v0.get('allowed') is not None:
+        if v0.get('allowed') is not None and v0['default'] not in v0['allowed']:
             default_fields[k0]['allowed'].append(v0['default'])
 
     # --------------
@@ -215,76 +219,105 @@ def _complete_DFIELDS(
                     dfields[k0][k1] = str('$' + k0 + '$') if '$' not in k0 else k0
                 else:
                     dfields[k0][k1] = default_fields[k1]['default']
-    """
+
             # ---------
             # check
             if check and v0.get(k1) is not None:
-                # check type
-                if not type(v0[k1]) in default_fields[k1]['type']:
-                    dfail[k0] = (
-                        f"wrong type for {k1} "
-                        f"({default_fields[k1]['type']} vs {type(v0[k1])})"
-                    )
-
-                # check allowed values
-                elif default_fields[k1].get('allowed') is not None:
-                    # treat units spearately
-                    if k1 == 'units':
-                        unit = v0[k1].split('.') if '.' in v0[k1] else [v0[k1]]
-
-                        c0 = True
-                        lok = default_fields[k1]['allowed']
-                        for uu in unit:
-
-                            # simple case
-                            if '^{' not in uu:
-                                if uu not in lok:
-                                    c0 = False
-                                    break
-                                else:
-                                    continue
-
-                            # case with '^{'
-                            if not uu.endswith('}'):
-                                c0 = False
-                                break
-
-                            # check u0 is ok and u1 is a number
-                            u0, u1 = uu.split('^{')
-                            u1 = u1[:-1].split('.')
-                            c0 = (
-                                u0 in lok and all([
-                                    u11.strip('-').isdigit() for u11 in u1
-                                ])
-                            )
-                            if not c0:
-                                break
-
-                    else:
-                        c0 = v0[k1] in default_fields[k1]['allowed']
-
-                    if not c0:
-                        dfail[k0] = (
-                            f"Non-allowed value for {k1} "
-                            f"({default_fields[k1]['allowed']} vs {v0[k1]})"
-                        )
+                problem = _check_entry(k1, v0[k1], default_fields[k1])
+                if problem is not None:
+                    dfail.setdefault(k0, []).append(problem)
 
     # --------------
-    # Raise exception if relevant
-    if len(dfail) > 0:
-        lstr = [f'\t- {k0}: {v0}' for k0, v0 in dfail.items()]
-        msg = (
-            "The following entries in _DFIELDS are not valid:\n" + "\n".join(set(lstr))
-        )
-        raise Exception(msg)
-    """
+    # Report every offending field at once, so one load surfaces all of them.
+    if dfail:
+        _report(dfail)
+
     return dfields
 
 
-_DFIELDS = _complete_DFIELDS(_DFIELDS)
-for k, v in _DFIELDS.items():
-    size = v.get('size', [])
-    if len(size) == 1:
-        v['size'] = [size[0], __DEFAULTFIELDS['size']['default'][1]]
-    else:
-        v['size'] = __DEFAULTFIELDS['size']['default']
+def _check_entry(key, value, spec):
+    """Return a human-readable problem for one (field, key) pair, or None."""
+    expected = spec['type'] if isinstance(spec['type'], tuple) else (spec['type'],)
+    if type(value) not in expected:
+        names = ', '.join(t.__name__ for t in expected)
+        return (f"{key}={value!r} has type {type(value).__name__}, expected one of "
+                f"({names}).")
+
+    allowed = spec.get('allowed')
+    if allowed is None:
+        return None
+
+    if key == 'units':
+        bad = _bad_unit_token(value, allowed)
+        if bad is None:
+            return None
+        return (
+            f"declares units {value!r}.\n"
+            f"    {bad}\n"
+            f"    Allowed base units: {', '.join(repr(u) for u in allowed)}.\n"
+            f"    Syntax: base units joined by '.', exponents as 'y^{{-1}}'. "
+            f"Example: '$.Humans^{{-1}}.y^{{-1}}'.")
+
+    if value not in allowed:
+        return f"{key}={value!r} is not allowed. Allowed: {allowed}."
+    return None
+
+
+def _bad_unit_token(units, allowed):
+    """Describe the first malformed token of a units string, or None if it is sound."""
+    for token in (units.split('.') if '.' in units else [units]):
+        if '^{' not in token:
+            if token not in allowed:
+                return f"{token!r} is not an allowed base unit."
+            continue
+        if not token.endswith('}'):
+            return f"{token!r} opens an exponent with '^{{' but never closes it."
+        base, exponent = token.split('^{')
+        if base not in allowed:
+            return f"{base!r} is not an allowed base unit."
+        if not all(e.strip('-').isdigit() for e in exponent[:-1].split('.')):
+            return f"{token!r} has a non-integer exponent."
+    return None
+
+
+def _report(dfail):
+    """Raise, warn or stay silent, depending on the `_CHECK_FIELDS` setting."""
+    mode = config.get_current('_CHECK_FIELDS')
+    if mode == 'off':
+        return
+    lines = [f"  - Field {field!r} {problem}"
+             for field, problems in sorted(dfail.items()) for problem in problems]
+    msg = ("The following field declarations are not valid:\n" + "\n".join(lines)
+           + "\n(set config _CHECK_FIELDS to 'warn' or 'off' to downgrade this check)")
+    if mode == 'warn':
+        warnings.warn(msg, UserWarning, stacklevel=2)
+        return
+    raise Exception(msg)
+
+
+_DEFAULT_SIZE = __DEFAULTFIELDS['size']['default']
+
+
+def _normalize_sizes(dfields, default_size=_DEFAULT_SIZE):
+    """Bring every field's ``size`` to the two sectoral axes the engine allocates.
+
+    A field array has shape ``(nt, nx, nr, d1, d2)``: ``size`` names the two
+    sectoral axes ``d1`` and ``d2``. Declarations are completed, never replaced --
+    an explicit ``['Nprod', 'Nprod']`` is a coupling matrix and must stay one.
+    """
+    for key, spec in dfields.items():
+        size = list(spec.get('size') or [])
+        if len(size) == 0:
+            spec['size'] = list(default_size)
+        elif len(size) == 1:
+            spec['size'] = [size[0], default_size[1]]
+        elif len(size) == 2:
+            spec['size'] = size
+        else:
+            raise ValueError(
+                f"Field {key!r}: 'size' must have at most 2 entries, got {size!r}. "
+                f"CHIMES allocates exactly two sectoral axes.")
+    return dfields
+
+
+_DFIELDS = _normalize_sizes(_complete_DFIELDS(_DFIELDS))

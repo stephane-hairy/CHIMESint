@@ -14,7 +14,7 @@ If this is the first time you open this library, please look at the tutorial fil
 
 If you change code and functionality in the chimes folder, please do: 
 * Update the tutorial 
-* Update the unit tests in `tests\test_00_BASIC.py`
+* Update the unit tests in `tests/unit/chimes/integration/test_00_BASIC.py`
 * Update the interface.ipynb  
 """
 import os as _os
@@ -39,8 +39,12 @@ from ._config import config
 # MESSAGE LOGO ########################################
 if config.get_current('__PRINTINTRO'):
     print(__doc__)
-    __Add2 = _os.path.dirname(_os.path.realpath(__file__)) + "\_config.py"
-    __Add3 = _os.path.dirname(_os.path.realpath(__file__)) + "\doc\TUTORIALS\TUTORIAL.ipynb"
+    __HERE = _os.path.dirname(_os.path.realpath(__file__))
+    __CONFIG_FILE = _os.path.join(__HERE, '_config.py')
+    # The docs live in the repository, not in the installed package.
+    __TUTORIAL = _os.path.join(_os.path.dirname(__HERE), 'docs', 'models', 'TUTORIAL_doc.md')
+    if not _os.path.exists(__TUTORIAL):
+        __TUTORIAL = 'https://github.com/stephane-hairy/CHIMESint (docs/models/TUTORIAL_doc.md)'
     print(
-        f"""The ipythonNotebook is at : {__Add3}
-If you want to customize pyIDEE (advancer users) like removing this message, edit : {__Add2}""")
+        f"""The tutorial is at : {__TUTORIAL}
+If you want to customize CHIMES (advanced users) like removing this message, edit : {__CONFIG_FILE}""")

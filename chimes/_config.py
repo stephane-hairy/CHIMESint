@@ -23,7 +23,13 @@ import numpy as np
 from typing import Union, List, Optional, Any, Dict
 import importlib
 
-_PATH_HERE = os.path.dirname(__file__)
+_PATH_HERE = os.path.dirname(os.path.realpath(__file__))
+
+# Config entries derived from where the package sits on disk. They are recomputed at
+# every import and never written to (or read back from) the user config file: saving
+# them pins one machine's absolute paths into whatever environment reads the file next,
+# which is exactly what makes an installed copy fail to find its own models.
+_DERIVED_PATH_KEYS = ('_PATH_HERE', '_PATH_MODELS', '_PATH_USER_HOME')
 # DEFAULT CONFIGURATION VALUES AND THEIR DEFINITION
 _DEFAULT_CONFIG = dict(
     _VERB=dict(  # PASSED
@@ -74,6 +80,11 @@ _DEFAULT_CONFIG = dict(
         definition='Solver used for time resolution',
         default='rk4',
     ),
+    _CHECK_FIELDS=dict(  # PASSED
+        definition="Field validation on model load: 'raise' (default), 'warn', or 'off'. "
+                   "Checks declared types and that units are built from the allowed base units.",
+        default='raise',
+    ),
     _LEXTRAKEYS=dict(  # PASSED
         definition='Added properties that can be found in dfields',
         default=['func', 'kargs', 'args', 'initial', 'source_exp', 'isneeded', 'analysis', 'size'],
@@ -84,7 +95,7 @@ _DEFAULT_CONFIG = dict(
     ),
     _PATH_HERE=dict(  # PASSED
         definition='Path toward chimes',
-        default=os.path.dirname(__file__),
+        default=_PATH_HERE,
     ),
     _PATH_USER_HOME=dict(  # PASSED
         definition='Local adress when useful',
@@ -96,7 +107,7 @@ _DEFAULT_CONFIG = dict(
     ),
     _PATH_MODELS=dict(
         definition='CHIMES folder that contains the models.',
-        default=os.path.join(os.path.dirname(_PATH_HERE), 'models'),
+        default=os.path.join(_PATH_HERE, 'models'),
     ),
     _DEFAULTSIZE=dict(  # PASSED
         definition='Field name that is used to signify monosectoral',
@@ -107,7 +118,7 @@ _DEFAULT_CONFIG = dict(
         default={
             'value': {  # Initial values
                 'default': None,
-                'type': (int, float, np.int_, np.float_, np.ndarray, list),
+                'type': (int, float, np.int_, np.float64, np.ndarray, list),
                 'allowed': None,
             },
             'definition': {  # Description of the field
@@ -228,6 +239,19 @@ class Config:
         module = importlib.import_module(module_name)
         return getattr(module, type_name)
 
+    @staticmethod
+    def _is_persisted(key):
+        """Whether `key` is a user setting, as opposed to an install-derived path."""
+        return key not in _DERIVED_PATH_KEYS
+
+    @classmethod
+    def _merge_user_config(cls, config_data, user_config):
+        """Apply the saved settings on top of the defaults, skipping derived paths."""
+        for key, value in (user_config or {}).items():
+            if key in config_data and cls._is_persisted(key):
+                config_data[key]['current'] = value
+        return config_data
+
     def _load_user_config(self):
         config_data = self._default_config_data.copy()
         config_file = os.path.join(os.path.dirname(__file__), "config.yml")
@@ -237,9 +261,7 @@ class Config:
                 with open(config_file, "r") as file:
                     # Using yaml.load() with Loader=yaml.FullLoader for better safety
                     user_config = yaml.load(file, Loader=yaml.FullLoader)
-                    for key, value in user_config.items():
-                        if key in config_data:
-                            config_data[key]['current'] = value
+                    self._merge_user_config(config_data, user_config)
         except EOFError:
             self.reset()
 
@@ -407,9 +429,8 @@ class Config:
         # Saving the updated configuration
         config_file = os.path.join(os.path.dirname(__file__), "config.yml")  # Adjust to save as YAML
         with open(config_file, "w") as file:  # Open file in write mode
-            yaml_config = {k: self._to_yaml_friendly(v['current']) for k, v in self._config_data.items()}
-            # Inside set_value, right before yaml.safe_dump
-            print("YAML Config to be saved:", yaml_config)
+            yaml_config = {k: self._to_yaml_friendly(v['current'])
+                           for k, v in self._config_data.items() if self._is_persisted(k)}
             yaml.safe_dump(yaml_config, file, default_flow_style=False)
 
     def _to_yaml_friendly(self, value):

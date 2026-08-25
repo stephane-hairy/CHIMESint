@@ -212,64 +212,13 @@ def XYZ(
         return fig
 
 
-def PhaseSpace(
-        hub,
-        x: str = 'omega',
-        y: str = 'employment',
-        width: str = '_speed',
-        color: Union[str, bool] = 'g',
-        xlim: list[int, int] = [0, .99],
-        ylim: list[int, int] = [0, .99],
-        title: bool = 'Test',
-        idx=0,
-        Region=0,
-        returnFig=False):
-    ''' 
-    Given that X and Y are differential variable, show a vector map of the plane X,Y showing the direction of the trajectory`    
-    '''
-
-    # Load all the value already in the system
-    R = hub.get_dfields()
-
-    # Check that type are correct
-    x, xsect, xname = _key(R, x)
-    y, ysect, yname = _key(R, y)
-    typ1 = R[x]['eqtype']
-    typ2 = R[y]['eqtype']
-    if typ1 != typ2 != 'differential':
-        message = f'Your input fields are not differential ! You have {typ1}, {typ2}'
-        raise Exception(message)
-
-    if color:
-        color, csect, cname = _key(R, color)
-
-    X, Y = np.meshgrid(np.linspace(xlim[0], xlim[1], 30),  # OMEGA
-                       np.linspace(ylim[0], ylim[1], 30))  # EMPLOYMENT
-    X.reshape(-1)
-    Y.reshape(-1)
-
-    ################
-
-    defaultkeys = [k for k in R[key]['kargs'] if key not in [keys]]
-    defaultval = {k: R[k]['value'] for k in defaultkeys if k in hub.dmisc['parameters']}
-    defaultval.update({k: R[k]['value'][0, idx, Region, :, :]
-                       for k in defaultkeys if k in hub.dmisc['dfunc_order']['statevar']})
-    ################
-    fig = plt.figure()
-    fig.set_figwidth(8)
-    fig.set_figheight(8)
-    strm = plt.streamplot(X, Y, dXdt, dYdt, density=1, color=g, linewidth=lw)
-    cb = fig.colorbar(strm.lines)
-    cb.set_label(color, labelpad=-40, y=1.05, rotation=0)
-
-    plt.xlabel(x)
-    plt.ylabel(y)
-
-    plt.title(title)
-    plt.tight_layout()
-
-    if not returnFig:
-        plt.show()
-    else:
-        plt.close(fig)
-        return fig
+# `PhaseSpace` used to live here. It was never callable: its body referenced
+# `key`, `keys`, `dXdt`, `dYdt`, `g` and `lw`, none of which exist in the
+# function or in the module, so the first statement past the argument checks
+# raised `NameError`. It was still exposed as `chm.Plots.PhaseSpace`, because
+# `PlotsClass` publishes every function it finds in this directory.
+#
+# A phase portrait needs the vector field evaluated on the grid -- the
+# derivatives of the two differentials with every other field held at its
+# value -- which is a plot to write, not a name to define. Removed here rather
+# than left as a public method that raises; reintroducing it is a feature.

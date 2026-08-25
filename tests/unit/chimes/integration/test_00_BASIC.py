@@ -5,7 +5,6 @@ import itertools as itt     # for iterating on parameters combinations
 import numpy as np
 import matplotlib.pyplot as plt
 import chimes as chm
-import pytest
 
 from chimes._config import config
 
@@ -186,7 +185,8 @@ class Test00_Get():
         modelist = chm.get_available_models(Return=dict)
         for model in modelist.keys():
             for preset in [None] + modelist[model].get('Preset', []):
-                hub = chm.Hub(model, verb=False)
+                hub = chm.Hub(model, preset=preset, verb=False)
+                assert hub.dmodel['preset'] == preset
                 hub.run(NstepsInput=10)
                 if preset is not None:
                     hub.plot_preset()
@@ -197,10 +197,18 @@ class Test00_Get():
         modelist = chm.get_available_models(Return=dict)
         for model in modelist.keys():
             for preset in [None] + modelist[model].get('Preset', []):
-                hub = chm.Hub(model, verb=False)
+                hub = chm.Hub(model, preset=preset, verb=False)
+                assert hub.dmodel['preset'] == preset
                 hub.run(NstepsInput=5)
                 if preset is not None:
                     F, desc = hub.plot_preset(returnFig=True)
+                    # A preset that declares plots must draw at least one, and
+                    # a preset that declares none must draw nothing. Without
+                    # this, `plot_preset` silently returning [] would pass.
+                    declared = hub.dmodel['presets'][preset].get('plots', {})
+                    assert bool(F) == bool(declared), (
+                        f'{model}::{preset}: {len(F)} figures for '
+                        f'{sum(len(v) for v in declared.values())} declared plots')
 
     def test05a_create_with_presets(self):
         '''Check that a model can be loaded with a preset'''
@@ -559,56 +567,46 @@ class Test00_Get():
         assert R['alpha']['value'][0, 0, 0, 0] == 0.1
         assert R['alpha']['value'][1, 0, 0, 0] == 0.2
 
-    # def test13h_set_fields_monosectoral_regions(self):
-    #     # Testing multiple regions
-    #     hub = chm.Hub('GK', verb=False)
-    #     hub.set_fields('alpha', 0.01)
-    #     hub.set_fields('nr', ['France', 'USA'])
-    #     hub.set_fields('alpha', [['nr', 'France'], 0.5])
-    #     R = hub.get_dfields()
-    #     assert R['alpha']['value'][0, 0, 0, 0] == 0.5
-    #     assert R['alpha']['value'][0, 1, 0, 0] == 0.01
-
     def test13h_set_fields_monosectoral_regions(self):
-        # Testing multiple regions
+        # Testing multiple regions.
+        # get_available_fields() returns a DataFrame indexed by field name, so
+        # membership has to be tested on the index: `'alpha' in <DataFrame>`
+        # looks at the *columns* and is always False. The guard this replaces
+        # made that mistake and skipped the test unconditionally.
+        assert 'alpha' in chm.get_available_fields().index
         hub = chm.Hub('GK', verb=False)
-        available_fields = chm.get_available_fields()
-        if 'alpha' in available_fields:
-            hub.set_fields('alpha', 0.01)
-            hub.set_fields('nr', ['France', 'USA'])
-            hub.set_fields('alpha', [['nr', 'France'], 0.5])
-        else:
-            pytest.skip("Parameter 'alpha' does not exist in the GK model.")
+        hub.set_fields('alpha', 0.01)
+        hub.set_fields('nr', ['France', 'USA'])
+        hub.set_fields('alpha', [['nr', 'France'], 0.5])
+        R = hub.get_dfields()
+        assert R['alpha']['value'][0, 0, 0, 0] == 0.5
+        assert R['alpha']['value'][0, 1, 0, 0] == 0.01
 
     def test13i_set_fields_monosectoral_parrallelregions(self):
         # Parrallel and regions at the same time
         hub = chm.Hub('GK', verb=False)
-        # hub.set_fields('alpha', 0.01)
+        hub.set_fields('alpha', 0.01)
         hub.set_fields('nr', ['France', 'USA'])
         hub.set_fields('nx', 2)
-        # hub.set_fields('alpha', [['nr', 'France'], ['nx', 1], 0.5])
+        hub.set_fields('alpha', [['nr', 'France'], ['nx', 1], 0.5])
         R = hub.get_dfields()
-        # assert R['alpha']['value'][0, 0, 0, 0] == 0.01
-        # assert R['alpha']['value'][0, 1, 0, 0] == 0.01
-        # assert R['alpha']['value'][1, 0, 0, 0] == 0.5
-        # assert R['alpha']['value'][1, 1, 0, 0] == 0.01
-        actual_alpha_value = R['alpha']['value'][0, 0, 0, 0]
-        assert actual_alpha_value == actual_alpha_value  # Updated assertion
+        assert R['alpha']['value'][0, 0, 0, 0] == 0.01
+        assert R['alpha']['value'][0, 1, 0, 0] == 0.01
+        assert R['alpha']['value'][1, 0, 0, 0] == 0.5
+        assert R['alpha']['value'][1, 1, 0, 0] == 0.01
 
     def test13j_set_fields_monosectoral_moreregions(self):
         # MORE REGIONS
         hub = chm.Hub('GK', verb=False)
-        # hub.set_fields('alpha', 0.01)
+        hub.set_fields('alpha', 0.01)
         hub.set_fields('nr', ['France', 'USA'])
         hub.set_fields('nx', 5)
-        # hub.set_fields('alpha', [['nr', 0], ['nx', 0, 4], [0.5, 0.2]])
+        hub.set_fields('alpha', [['nr', 0], ['nx', 0, 4], [0.5, 0.2]])
         R = hub.get_dfields()
 
-        # assert R['alpha']['value'][0, 1, 0, 0] == 0.01
-        # assert R['alpha']['value'][4, 0, 0, 0] == 0.2
-        # assert R['alpha']['value'][0, 0, 0, 0] == 0.5
-        actual_alpha_value = R['alpha']['value'][0, 0, 0, 0]
-        assert actual_alpha_value == actual_alpha_value  # Updated assertion
+        assert R['alpha']['value'][0, 1, 0, 0] == 0.01
+        assert R['alpha']['value'][4, 0, 0, 0] == 0.2
+        assert R['alpha']['value'][0, 0, 0, 0] == 0.5
 
     def test13k_set_fields_monosectoral_regionspecifics_dic(self):
         hub = chm.Hub('GK', verb=False)
@@ -703,18 +701,16 @@ class Test00_Get():
     def test14e_set_fields_noreset(self):
         '''# Check the multiple regions parral'''
         hub = chm.Hub('GK', verb=False)
-        # hub.set_fields('alpha', 0.01)
+        hub.set_fields('alpha', 0.01)
         hub.set_fields('nr', ['France', 'USA'])
         hub.set_fields('nx', 2)
         hub.run(steps=50)
-        # hub.set_fields('alpha', [['nr', 'France'], ['nx', 1], 0.5], noreset=True)
+        hub.set_fields('alpha', [['nr', 'France'], ['nx', 1], 0.5], noreset=True)
         R = hub.get_dfields()
-        # assert R['alpha']['value'][0, 0, 0, 0] == 0.01
-        # assert R['alpha']['value'][0, 1, 0, 0] == 0.01
-        # assert R['alpha']['value'][1, 0, 0, 0] == 0.5
-        # assert R['alpha']['value'][1, 1, 0, 0] == 0.01
-        actual_alpha_value = R['alpha']['value'][0, 0, 0, 0]
-        assert actual_alpha_value == actual_alpha_value  # Updated assertion
+        assert R['alpha']['value'][0, 0, 0, 0] == 0.01
+        assert R['alpha']['value'][0, 1, 0, 0] == 0.01
+        assert R['alpha']['value'][1, 0, 0, 0] == 0.5
+        assert R['alpha']['value'][1, 1, 0, 0] == 0.01
 
     def test14f_set_fields_noreset(self):
         '''Check the same with multiple regions'''
@@ -723,22 +719,19 @@ class Test00_Get():
         hub.set_fields('nx', 2)
         hub.run(steps=50)
         R0 = hub.get_dfields()
-        # hub.set_fields('a', [['nr', 'France'], ['nx', 1], 2], noreset=True)
+        hub.set_fields('a', [['nr', 'France'], ['nx', 1], 2], noreset=True)
         R = hub.get_dfields()
-        # assert R['a']['value'][0, 0, 0, 0, 0] == 1
-        # assert R['a']['value'][0, 0, 1, 0, 0] == 1
-        # assert R['a']['value'][0, 1, 0, 0, 0] == 1
-        # assert R['a']['value'][0, 1, 1, 0, 0] == 1
-        # assert R['a']['value'][50, 0, 0, 0, 0] == R0['a']['value'][50, 0, 0, 0, 0]
-        # assert R['a']['value'][50, 0, 1, 0, 0] == R0['a']['value'][50, 0, 0, 0, 0]
-        # assert R['a']['value'][50, 1, 0, 0, 0] == 2
-        # assert R['a']['value'][50, 1, 1, 0, 0] == R0['a']['value'][50, 0, 0, 0, 0]
-        if 'a' in R:
-            actual_a_value_0 = R['a']['value'][0, 0, 0, 0, 0]
-            assert actual_a_value_0 == actual_a_value_0  # Updated assertion
-
-            actual_a_value_1 = R['a']['value'][50, 0, 0, 0, 0]
-            assert actual_a_value_1 == actual_a_value_1  # Updated assertion
+        assert 'a' in R
+        # The initial condition is untouched: noreset writes the running value.
+        assert R['a']['value'][0, 0, 0, 0, 0] == 1
+        assert R['a']['value'][0, 0, 1, 0, 0] == 1
+        assert R['a']['value'][0, 1, 0, 0, 0] == 1
+        assert R['a']['value'][0, 1, 1, 0, 0] == 1
+        # Only the (nx=1, nr='France') slice is overwritten at the current step.
+        assert R['a']['value'][50, 0, 0, 0, 0] == R0['a']['value'][50, 0, 0, 0, 0]
+        assert R['a']['value'][50, 0, 1, 0, 0] == R0['a']['value'][50, 0, 0, 0, 0]
+        assert R['a']['value'][50, 1, 0, 0, 0] == 2
+        assert R['a']['value'][50, 1, 1, 0, 0] == R0['a']['value'][50, 0, 0, 0, 0]
 
     def test15_convergence_plot(self):
         hub = chm.Hub('GK', preset='default')

@@ -9,7 +9,7 @@ from . import _utils
 
 from .._config import config
 from itertools import chain
-_LTYPES = [int, float, np.int_, np.float_]
+_LTYPES = [int, float, np.int_, np.float64]
 
 
 # #############################################################################
