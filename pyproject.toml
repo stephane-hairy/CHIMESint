@@ -36,7 +36,9 @@ dependencies = [
 [project.optional-dependencies]
 notebook = ["ipywidgets>=8.0", "itables>=1.6", "ipympl>=0.9"]
 data = ["redivis", "python-dotenv"]
-dev = ["pytest>=7.4", "pytest-cov", "flake8", "build"]
+dev = ["pytest>=7.4", "pytest-cov", "flake8", "build",
+       # `tomllib` is stdlib only from 3.11; the tests read pyproject.
+       'tomli; python_version < "3.11"']
 
 [tool.setuptools.packages.find]
 include = ["chimes*"]

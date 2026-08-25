@@ -19,6 +19,7 @@ warnings.filterwarnings('ignore')
 
 import chimes  # noqa: E402
 from chimes._config import config, _DEFAULT_CONFIG  # noqa: E402
+from tests.support import load_pyproject  # noqa: E402
 
 PKG = os.path.dirname(os.path.realpath(chimes.__file__))
 ROOT = os.path.dirname(PKG)
@@ -50,9 +51,7 @@ def test_setup_py_is_gone():
 
 
 def test_pyproject_declares_an_importable_distribution():
-    import tomllib
-    with open(os.path.join(ROOT, 'pyproject.toml'), 'rb') as f:
-        cfg = tomllib.load(f)
+    cfg = load_pyproject()
     project = cfg['project']
     assert project['name'] == 'chimes', 'the package directory is chimes, lowercase'
     assert project['readme'] == 'README.md', 'setup.py read a nonexistent "README"'
@@ -63,9 +62,7 @@ def test_pyproject_declares_an_importable_distribution():
                                    'itables', 'ipympl', 'dill'])
 def test_heavy_dependencies_are_not_core(heavy):
     """Notebook and data-access extras must not be forced on every install."""
-    import tomllib
-    with open(os.path.join(ROOT, 'pyproject.toml'), 'rb') as f:
-        cfg = tomllib.load(f)
+    cfg = load_pyproject()
     core = ' '.join(cfg['project']['dependencies']).lower()
     assert heavy.lower() not in core
 
@@ -135,9 +132,7 @@ def test_dill_is_not_imported_anywhere():
 def test_package_data_covers_every_model_file():
     """Whatever globs the build uses must match all shipped model modules."""
     import fnmatch
-    import tomllib
-    with open(os.path.join(ROOT, 'pyproject.toml'), 'rb') as f:
-        cfg = tomllib.load(f)
+    cfg = load_pyproject()
     patterns = cfg['tool']['setuptools']['package-data']['chimes']
     missed = []
     for dirpath, _, filenames in os.walk(os.path.join(PKG, 'models')):

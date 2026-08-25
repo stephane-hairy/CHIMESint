@@ -17,6 +17,7 @@ matplotlib.use('Agg')
 warnings.filterwarnings('ignore')
 
 import chimes as chm  # noqa: E402
+from tests.support import load_pyproject  # noqa: E402
 
 PKG = pathlib.Path(chm.__file__).resolve().parent
 
@@ -94,8 +95,5 @@ def test_nyaxis_plot_renders():
 
 def test_cloudpickle_is_a_declared_dependency():
     """SPEC-6: it is imported but was missing from the requirements."""
-    import tomllib
-    root = PKG.parent
-    with open(root / 'pyproject.toml', 'rb') as f:
-        deps = ' '.join(tomllib.load(f)['project']['dependencies']).lower()
+    deps = ' '.join(load_pyproject()['project']['dependencies']).lower()
     assert 'cloudpickle' in deps
