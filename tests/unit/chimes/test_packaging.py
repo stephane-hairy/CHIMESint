@@ -217,6 +217,20 @@ def test_suite_runs_from_another_directory(tmp_path):
 
 
 @pytest.mark.packaging
+def _venv_python(env_dir):
+    """Interpreter inside a freshly created venv.
+
+    `venv` lays out `bin/python` on POSIX and `Scripts\\python.exe` on Windows.
+    Hard-coding the POSIX form made this test fail with
+    `FileNotFoundError: [WinError 2]` on the three Windows cells of the CI
+    matrix -- invisible until SPEC-8 ran the suite on something other than
+    ubuntu.
+    """
+    if os.name == 'nt':
+        return env_dir / 'Scripts' / 'python.exe'
+    return env_dir / 'bin' / 'python'
+
+
 def test_wheel_installs_and_runs_from_another_directory(tmp_path):
     """The acceptance criterion itself: build, install elsewhere, run a model."""
     pytest.importorskip('build')
@@ -228,7 +242,7 @@ def test_wheel_installs_and_runs_from_another_directory(tmp_path):
 
     env_dir = tmp_path / 'venv'
     venv.create(env_dir, with_pip=True, system_site_packages=True)
-    py = env_dir / 'bin' / 'python'
+    py = _venv_python(env_dir)
     subprocess.run([str(py), '-m', 'pip', 'install', '--no-deps', '--no-index',
                     str(wheels[0])], check=True, capture_output=True)
 
